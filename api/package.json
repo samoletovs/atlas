@@ -15,10 +15,10 @@
     "@azure/cosmos": "^4.10.2",
     "@azure/functions": "^4.17.1",
     "@azure/identity": "^4.14.1",
-    "openai": "^7.62.0"
+    "openai": "^7.65.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^6.0.3"
   },
   "overrides": {
