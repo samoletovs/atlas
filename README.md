@@ -3,6 +3,23 @@
 atlas is a personal-teacher PWA that turns GitHub activity into short lessons
 and tracks what it has already taught.
 
+## Solution flow
+
+For a repository lesson, atlas can reuse an existing lesson instead of teaching
+the same topic again. Reading and saving are separate learner actions.
+
+```mermaid
+flowchart TD
+    Request["Request a topic for a connected repo"] --> Match{"Published lesson for this topic and language?"}
+    Match -->|Yes| Read["Open the lesson in the reader"]
+    Match -->|No| Generate["Generate a lesson and store it with its sources"]
+    Generate --> Read
+    Read --> Progress["Record the learner's read or save action"]
+```
+
+Follow [lesson generation](api/src/functions/generateLesson.ts) and
+[learner state updates](api/src/functions/updateLessonState.ts).
+
 ## Research question
 
 atlas tests the NauroLabs question **"Where's the AI-human boundary?"** It asks
