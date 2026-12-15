@@ -12,9 +12,8 @@
  *   3. Upserts a `repos` doc with `ownerId = caller`, `visibility = 'private'`.
  *      The caller is now the owner of this atlas namespace, regardless of
  *      who owns the upstream GitHub repo.
- *   4. Queues 1 starter lesson seeded from the README so the repo isn't empty.
- *      This queue does NOT count against the daily generation cap because
- *      it doesn't trigger an LLM call until the owner clicks "Generate".
+ *   4. Generates a starter lesson from the README when available, subject to
+ *      the normal generation limits; otherwise queues an empty overview.
  *
  * Returns: { repo, starterLesson }.
  */
@@ -33,9 +32,11 @@ import {
   parseGithubUrl,
   getGithubTokenFromRequest,
   fetchRepoMetadata,
+  fetchReadme,
 } from '../shared/github.js';
 import { decryptSecret } from '../shared/crypto.js';
 import { AmbiguousRepoError, findRepoById } from '../shared/repos.js';
+import { generateLessonForRepo, MAX_DOCUMENT_BYTES } from './generateLesson.js';
 
 function slugify(s: string): string {
   return s
@@ -185,11 +186,47 @@ export async function addRepo(
   const { resource: createdRepo } = await reposRef.items.create(newRepo);
   ctx.log(`addRepo: created ${repoId} owned by ${userId}`);
 
-  // Queue a starter "Welcome / Repo overview" lesson. The body stays empty
-  // until the owner clicks Generate (or until a future scheduled job picks
-  // it up). This is just to give the new repo something to look at in the
-  // "Coming soon" section.
   let starterLesson: LessonV2 | null = null;
+  try {
+    const readme = await fetchReadme(ghOwner, ghRepo, ghToken);
+    if (readme?.trim()) {
+      let sourceContext = '';
+      let bytes = 0;
+      for (const char of readme) {
+        const charBytes = Buffer.byteLength(char, 'utf8');
+        if (bytes + charBytes > MAX_DOCUMENT_BYTES) break;
+        sourceContext += char;
+        bytes += charBytes;
+      }
+      if (sourceContext.trim()) {
+        const result = await generateLessonForRepo(
+          { principal, userId, repoId, ownerLogin: userId, role: 'owner', repo: newRepo },
+          { json: async () => ({
+            title: `Welcome to ${meta.name}`,
+            topic: 'overview',
+            depth: 'intro',
+            language: 'en',
+            source_type: 'document',
+            source_name: 'README.md',
+            source_context: sourceContext,
+          }) },
+          ctx,
+          `https://github.com/${ghOwner}/${ghRepo}#readme`,
+        );
+        if (result.status === 201 && result.jsonBody) {
+          starterLesson = result.jsonBody as LessonV2;
+        }
+      }
+    }
+  } catch (e) {
+    ctx.log(`addRepo: README lesson generation failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  if (starterLesson) {
+    return { status: 201, jsonBody: { repo: createdRepo, starterLesson } };
+  }
+
+  // Keep the queued overview if the README or generation is unavailable.
   try {
     const lessons = lessonsV2Container();
     const slug = slugify(meta.name) || 'overview';

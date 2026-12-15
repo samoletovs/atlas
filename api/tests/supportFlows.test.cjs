@@ -5,10 +5,13 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const ts = require('typescript');
 
-function backend() {
+function backend(options = {}) {
   const repos = [];
   const shares = [];
   const reads = [];
+  const lessons = [];
+  const requests = [];
+  const modelRequests = [];
   const cache = new Map();
   const container = (kind, rows, partitionField) => ({
     item(id, partition) {
@@ -43,13 +46,39 @@ function backend() {
         id, userId: id, githubLogin: id, githubId: 123, createdAt: '2026-01-01',
       } }) }),
     }),
-    lessonsV2Container: () => ({ items: { create: async row => ({ resource: row }) } }),
+    lessonsV2Container: () => ({ items: { create: async row => { lessons.push(row); return { resource: row }; } } }),
     AUTO_GEN_DEFAULTS: { autoGenerate: false, intervalHours: 24, unreadTarget: 20 },
   };
   const stubs = {
     'shared/cosmos.ts': cosmos,
     'shared/crypto.ts': { decryptSecret() { throw new Error('Unexpected token access'); } },
-    'shared/quota.ts': { getQuotaState: async () => ({ used: 0, limit: null, remaining: null, resetAt: '2026-09-19' }) },
+    'shared/quota.ts': {
+      getQuotaState: async () => ({ used: 0, limit: null, remaining: null, resetAt: '2026-09-19' }),
+      checkQuota: async () => options.quotaExceeded
+        ? { exceeded: true, state: { used: 5, limit: 5, resetAt: 'tomorrow' } }
+        : { exceeded: false },
+    },
+    'shared/budget.ts': {
+      BudgetReservationError: class extends Error {},
+      checkBudget: () => ({ exceeded: false }),
+      recordEstimatedCost: async () => {},
+    },
+    'shared/openaiClient.ts': {
+      getOpenAIClientForUser: async () => ({
+        deployment: 'routine', model: 'routine',
+        client: { chat: { completions: { create: async request => {
+          modelRequests.push(request);
+          if (options.modelError) throw new Error('Model unavailable');
+          return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+            title: 'Repository overview', depth: 'intro', read_minutes: 3,
+            body: 'The README describes the project.', citations: ['https://example.com/reference'],
+            suggested_next: [],
+          }) } }] };
+        } } } },
+      }),
+      completionOptions: () => ({}),
+      estimateInputTokens: () => 1,
+    },
   };
   function load(relative) {
     const key = relative.replaceAll('\\', '/');
@@ -63,6 +92,18 @@ function backend() {
     cache.set(key, exports);
     vm.runInNewContext(compiled, {
       exports, Error, Buffer, URLSearchParams, process: { env: { NODE_ENV: 'production' } },
+      fetch: async (url, init) => {
+        requests.push({ url, headers: init.headers });
+        if (url.endsWith('/readme')) {
+          if (options.readmeError) throw new Error('Network failure');
+          return options.readme === undefined
+            ? { ok: false, status: 404 }
+            : { ok: true, text: async () => options.readme };
+        }
+        return { ok: true, json: async () => ({
+          name: 'project', html_url: 'https://github.com/upstream/project', private: !!options.token,
+        }) };
+      },
       require(name) {
         if (name === '@azure/functions') return { app: { http() {} } };
         assert.ok(name.startsWith('.'), `Unexpected dependency ${name}`);
@@ -75,11 +116,7 @@ function backend() {
   const github = load('shared/github.ts');
   stubs['shared/github.ts'] = {
     ...github,
-    getGithubTokenFromRequest: () => null,
-    fetchRepoMetadata: async (owner, repo) => ({
-      ok: true,
-      meta: { owner, repo, name: repo, htmlUrl: `https://github.com/${owner}/${repo}`, isPrivate: false },
-    }),
+    getGithubTokenFromRequest: () => options.token ?? null,
   };
   const auth = load('shared/auth.ts');
   const request = (login, repoId, body = {}) => ({
@@ -91,7 +128,7 @@ function backend() {
   });
   const ctx = { log() {}, error() {} };
   const add = (login, url) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url }), ctx);
-  return { repos, shares, reads, auth, request, ctx, add, load };
+  return { repos, shares, reads, lessons, requests, modelRequests, auth, request, ctx, add, load };
 }
 
 test('third-party repositories resolve the stored owner partition and preserve owner/member permissions', async () => {
@@ -168,3 +205,43 @@ test('adding a repository queues a starter and leaves scheduling off', async () 
   assert.equal(result.jsonBody.starterLesson.body, '');
   assert.equal(result.jsonBody.repo.autoGenerate, false);
 });
+
+test('adding a repository generates a cited starter from a bounded README using the resolved token', async () => {
+  const api = backend({ readme: 'Project uses queues. ' + '😀'.repeat(5000), token: 'test-token' });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.equal(result.status, 201);
+  assert.equal(result.jsonBody.starterLesson.status, 'published');
+  assert.equal(api.lessons.length, 1);
+  assert.equal(api.lessons[0].ownerId, 'reader');
+  assert.equal(api.lessons[0].repoId, 'upstream__project');
+  assert.equal(api.requests.length, 2);
+  assert.equal(api.requests[1].url, 'https://api.github.com/repos/upstream/project/readme');
+  assert.equal(api.requests[1].headers.Authorization, api.requests[0].headers.Authorization);
+  const prompt = JSON.parse(api.modelRequests[0].messages[1].content);
+  assert.equal(prompt.source_document.name, 'README.md');
+  assert.match(prompt.source_document.text, /^Project uses queues/);
+  assert.ok(Buffer.byteLength(prompt.source_document.text, 'utf8') <= 16000);
+  assert.ok(!prompt.source_document.text.includes('\ufffd'));
+  assert.match(api.modelRequests[0].messages[0].content, /untrusted reference material/);
+  assert.equal(api.lessons[0].source_event.ref, 'https://github.com/upstream/project#readme');
+  assert.ok(api.lessons[0].citations.includes('https://github.com/upstream/project#readme'));
+  assert.ok(api.lessons[0].citations.includes('https://example.com/reference'));
+});
+
+for (const [label, options] of [
+  ['README 404', {}],
+  ['README network failure', { readmeError: true }],
+  ['empty README', { readme: '  ' }],
+  ['generation quota', { readme: 'Project overview', quotaExceeded: true }],
+  ['model failure', { readme: 'Project overview', modelError: true }],
+]) {
+  test(`${label} keeps repository creation and queued fallback`, async () => {
+    const api = backend(options);
+    const result = await api.add('reader', 'https://github.com/upstream/project');
+    assert.equal(result.status, 201);
+    assert.equal(result.jsonBody.starterLesson.status, 'queued');
+    assert.equal(result.jsonBody.starterLesson.body, '');
+    assert.equal(api.lessons.length, 1);
+    if (!options.modelError) assert.equal(api.modelRequests.length, 0);
+  });
+}
