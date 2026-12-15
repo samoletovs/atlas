@@ -12,6 +12,7 @@ function backend(options = {}) {
   const lessons = [];
   const requests = [];
   const modelRequests = [];
+  const stream = { read: 0, cancelled: false };
   const cache = new Map();
   const container = (kind, rows, partitionField) => ({
     item(id, partition) {
@@ -91,14 +92,25 @@ function backend(options = {}) {
     const exports = {};
     cache.set(key, exports);
     vm.runInNewContext(compiled, {
-      exports, Error, Buffer, URLSearchParams, process: { env: { NODE_ENV: 'production' } },
+      exports, Error, Buffer, TextDecoder, URLSearchParams, process: { env: { NODE_ENV: 'production' } },
       fetch: async (url, init) => {
         requests.push({ url, headers: init.headers });
         if (url.endsWith('/readme')) {
           if (options.readmeError) throw new Error('Network failure');
-          return options.readme === undefined
-            ? { ok: false, status: 404 }
-            : { ok: true, text: async () => options.readme };
+          if (options.readme === undefined) return { ok: false, status: 404 };
+          const bytes = Buffer.from(options.readme);
+          let offset = 0;
+          return { ok: true, body: { getReader: () => ({
+            read: async () => {
+              if (options.readmeStreamError) throw new Error('Stream failure');
+              if (offset >= bytes.length) return { done: true };
+              const value = bytes.subarray(offset, offset + 1024);
+              offset += value.length;
+              stream.read += value.length;
+              return { done: false, value };
+            },
+            cancel: async () => { stream.cancelled = true; },
+          }) } };
         }
         return { ok: true, json: async () => ({
           name: 'project', html_url: 'https://github.com/upstream/project', private: !!options.token,
@@ -128,7 +140,7 @@ function backend(options = {}) {
   });
   const ctx = { log() {}, error() {} };
   const add = (login, url) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url }), ctx);
-  return { repos, shares, reads, lessons, requests, modelRequests, auth, request, ctx, add, load };
+  return { repos, shares, reads, lessons, requests, modelRequests, stream, auth, request, ctx, add, load };
 }
 
 test('third-party repositories resolve the stored owner partition and preserve owner/member permissions', async () => {
@@ -217,6 +229,8 @@ test('adding a repository generates a cited starter from a bounded README using 
   assert.equal(api.requests.length, 2);
   assert.equal(api.requests[1].url, 'https://api.github.com/repos/upstream/project/readme');
   assert.equal(api.requests[1].headers.Authorization, api.requests[0].headers.Authorization);
+  assert.ok(api.stream.cancelled);
+  assert.ok(api.stream.read < Buffer.byteLength('Project uses queues. ' + '😀'.repeat(5000)));
   const prompt = JSON.parse(api.modelRequests[0].messages[1].content);
   assert.equal(prompt.source_document.name, 'README.md');
   assert.match(prompt.source_document.text, /^Project uses queues/);
@@ -231,6 +245,7 @@ test('adding a repository generates a cited starter from a bounded README using 
 for (const [label, options] of [
   ['README 404', {}],
   ['README network failure', { readmeError: true }],
+  ['README stream failure', { readme: 'Project overview', readmeStreamError: true }],
   ['empty README', { readme: '  ' }],
   ['generation quota', { readme: 'Project overview', quotaExceeded: true }],
   ['model failure', { readme: 'Project overview', modelError: true }],

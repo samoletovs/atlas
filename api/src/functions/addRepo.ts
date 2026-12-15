@@ -188,7 +188,7 @@ export async function addRepo(
 
   let starterLesson: LessonV2 | null = null;
   try {
-    const readme = await fetchReadme(ghOwner, ghRepo, ghToken);
+    const readme = await fetchReadme(ghOwner, ghRepo, ghToken, MAX_DOCUMENT_BYTES);
     if (readme?.trim()) {
       let sourceContext = '';
       let bytes = 0;
