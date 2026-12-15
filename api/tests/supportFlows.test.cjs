@@ -238,8 +238,10 @@ test('adding a repository generates a cited starter from a bounded README using 
   assert.ok(!prompt.source_document.text.includes('\ufffd'));
   assert.match(api.modelRequests[0].messages[0].content, /untrusted reference material/);
   assert.equal(api.lessons[0].source_event.ref, 'https://github.com/upstream/project#readme');
-  assert.ok(api.lessons[0].citations.includes('https://github.com/upstream/project#readme'));
-  assert.ok(api.lessons[0].citations.includes('https://example.com/reference'));
+  assert.deepEqual(Array.from(api.lessons[0].citations), [
+    'https://example.com/reference',
+    'https://github.com/upstream/project#readme',
+  ]);
 });
 
 for (const [label, options] of [
