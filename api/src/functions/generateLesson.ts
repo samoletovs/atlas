@@ -311,6 +311,7 @@ export async function generateLessonForRepo(
   req: Pick<HttpRequest, 'json'>,
   ctx: InvocationContext,
   sourceUrl?: string,
+  lessonId?: string,
 ): Promise<HttpResponseInit> {
   const { userId, repoId, ownerLogin } = r;
 
@@ -407,7 +408,7 @@ export async function generateLessonForRepo(
 
   const slug = slugify(generated.title) || slugify(topic) || 'untitled';
   const lesson: LessonV2 = {
-    id: `lesson-${language}-${slug}-${Date.now().toString(36)}`,
+    id: lessonId ?? `lesson-${language}-${slug}-${Date.now().toString(36)}`,
     repoId,
     ownerId: ownerLogin,
     title: generated.title,

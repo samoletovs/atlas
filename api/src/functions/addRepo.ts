@@ -187,6 +187,8 @@ export async function addRepo(
   ctx.log(`addRepo: created ${repoId} owned by ${userId}`);
 
   let starterLesson: LessonV2 | null = null;
+  const slug = slugify(meta.name) || 'overview';
+  const starterId = `lesson-en-${slug}-overview-${Date.now().toString(36)}`;
   try {
     const readme = await fetchReadme(ghOwner, ghRepo, ghToken, MAX_DOCUMENT_BYTES);
     if (readme?.trim()) {
@@ -212,6 +214,7 @@ export async function addRepo(
           }) },
           ctx,
           `https://github.com/${ghOwner}/${ghRepo}#readme`,
+          starterId,
         );
         if (result.status === 201 && result.jsonBody) {
           starterLesson = result.jsonBody as LessonV2;
@@ -229,9 +232,8 @@ export async function addRepo(
   // Keep the queued overview if the README or generation is unavailable.
   try {
     const lessons = lessonsV2Container();
-    const slug = slugify(meta.name) || 'overview';
     starterLesson = {
-      id: `lesson-en-${slug}-overview-${Date.now().toString(36)}`,
+      id: starterId,
       repoId,
       ownerId: userId,
       title: `Welcome to ${meta.name}`,
@@ -251,10 +253,14 @@ export async function addRepo(
     const { resource: createdLesson } = await lessons.items.create(starterLesson);
     starterLesson = (createdLesson as LessonV2 | undefined) ?? starterLesson;
   } catch (e) {
-    // Don't fail the whole request if seeding the lesson fails — the repo is
-    // already created and the owner can queue lessons themselves.
     ctx.log(`addRepo: starter lesson seed failed: ${e instanceof Error ? e.message : String(e)}`);
     starterLesson = null;
+    try {
+      const { resource } = await lessonsV2Container().item(starterId, repoId).read<LessonV2>();
+      starterLesson = resource ?? null;
+    } catch (readError) {
+      ctx.log(`addRepo: starter lesson recovery failed: ${readError instanceof Error ? readError.message : String(readError)}`);
+    }
   }
 
   return {

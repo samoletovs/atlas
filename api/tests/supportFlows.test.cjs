@@ -47,7 +47,27 @@ function backend(options = {}) {
         id, userId: id, githubLogin: id, githubId: 123, createdAt: '2026-01-01',
       } }) }),
     }),
-    lessonsV2Container: () => ({ items: { create: async row => { lessons.push(row); return { resource: row }; } } }),
+    lessonsV2Container: () => ({
+      item: (id, partition) => ({
+        read: async () => {
+          if (options.lessonReadError) throw new Error('Read unavailable');
+          return { resource: lessons.find(row => row.id === id && row.repoId === partition) };
+        },
+      }),
+      items: { create: async row => {
+        if (lessons.some(old => old.id === row.id && old.repoId === row.repoId)) {
+          throw Object.assign(new Error('Conflict'), { code: 409 });
+        }
+        if (row.status === 'published' && options.lessonWriteError === 'before') {
+          throw new Error('Write failed');
+        }
+        lessons.push(row);
+        if (row.status === 'published' && options.lessonWriteError === 'after') {
+          throw new Error('Response lost after write');
+        }
+        return { resource: row.status === 'published' && options.missingResource ? undefined : row };
+      } },
+    }),
     AUTO_GEN_DEFAULTS: { autoGenerate: false, intervalHours: 24, unreadTarget: 20 },
   };
   const stubs = {
@@ -138,7 +158,14 @@ function backend(options = {}) {
     query: new URLSearchParams(repoId === undefined ? {} : { repoId }),
     json: async () => body,
   });
-  const ctx = { log() {}, error() {} };
+  const ctx = {
+    log(message) {
+      if (options.postWriteError && message.startsWith('generateLesson: created')) {
+        throw new Error('Post-write error');
+      }
+    },
+    error() {},
+  };
   const add = (login, url) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url }), ctx);
   return { repos, shares, reads, lessons, requests, modelRequests, stream, auth, request, ctx, add, load };
 }
@@ -245,12 +272,37 @@ test('adding a repository generates a cited starter from a bounded README using 
 });
 
 for (const [label, options] of [
+  ['write response is lost', { lessonWriteError: 'after' }],
+  ['post-write processing throws', { postWriteError: true }],
+  ['write response has no resource', { missingResource: true }],
+]) {
+  test(`keeps one published starter when ${label}`, async () => {
+    const api = backend({ readme: 'Project overview', ...options });
+    const result = await api.add('reader', 'https://github.com/upstream/project');
+    assert.equal(result.status, 201);
+    assert.equal(api.lessons.length, 1);
+    assert.equal(api.lessons[0].status, 'published');
+    assert.equal(result.jsonBody.starterLesson.id, api.lessons[0].id);
+  });
+}
+
+test('does not overwrite a published starter when recovery read fails', async () => {
+  const api = backend({ readme: 'Project overview', lessonWriteError: 'after', lessonReadError: true });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.equal(result.status, 201);
+  assert.equal(result.jsonBody.starterLesson, null);
+  assert.equal(api.lessons.length, 1);
+  assert.equal(api.lessons[0].status, 'published');
+});
+
+for (const [label, options] of [
   ['README 404', {}],
   ['README network failure', { readmeError: true }],
   ['README stream failure', { readme: 'Project overview', readmeStreamError: true }],
   ['empty README', { readme: '  ' }],
   ['generation quota', { readme: 'Project overview', quotaExceeded: true }],
   ['model failure', { readme: 'Project overview', modelError: true }],
+  ['write failure before persistence', { readme: 'Project overview', lessonWriteError: 'before' }],
 ]) {
   test(`${label} keeps repository creation and queued fallback`, async () => {
     const api = backend(options);
@@ -259,6 +311,6 @@ for (const [label, options] of [
     assert.equal(result.jsonBody.starterLesson.status, 'queued');
     assert.equal(result.jsonBody.starterLesson.body, '');
     assert.equal(api.lessons.length, 1);
-    if (!options.modelError) assert.equal(api.modelRequests.length, 0);
+    if (!options.modelError && !options.lessonWriteError) assert.equal(api.modelRequests.length, 0);
   });
 }
