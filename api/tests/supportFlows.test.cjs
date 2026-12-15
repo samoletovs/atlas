@@ -65,6 +65,9 @@ function backend(options = {}) {
         if (row.status === 'published' && options.lessonWriteError === 'after') {
           throw new Error('Response lost after write');
         }
+        if (row.status === 'queued' && options.fallbackWriteError) {
+          throw new Error('Fallback response lost after write');
+        }
         return { resource: row.status === 'published' && options.missingResource ? undefined : row };
       } },
     }),
@@ -294,6 +297,21 @@ test('does not overwrite a published starter when recovery read fails', async ()
   assert.equal(api.lessons.length, 1);
   assert.equal(api.lessons[0].status, 'published');
 });
+
+for (const [label, options] of [
+  ['README is missing', {}],
+  ['model generation fails', { readme: 'Project overview', modelError: true }],
+]) {
+  test(`does not report a queued partial write as recovered when ${label}`, async () => {
+    const api = backend({ ...options, fallbackWriteError: true });
+    const result = await api.add('reader', 'https://github.com/upstream/project');
+    assert.equal(result.status, 201);
+    assert.equal(result.jsonBody.starterLesson, null);
+    assert.equal(api.lessons.length, 1);
+    assert.equal(api.lessons[0].status, 'queued');
+    assert.equal(api.lessons[0].body, '');
+  });
+}
 
 for (const [label, options] of [
   ['README 404', {}],

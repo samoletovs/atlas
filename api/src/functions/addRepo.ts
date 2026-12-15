@@ -257,7 +257,7 @@ export async function addRepo(
     starterLesson = null;
     try {
       const { resource } = await lessonsV2Container().item(starterId, repoId).read<LessonV2>();
-      starterLesson = resource ?? null;
+      starterLesson = resource?.status === 'published' ? resource : null;
     } catch (readError) {
       ctx.log(`addRepo: starter lesson recovery failed: ${readError instanceof Error ? readError.message : String(readError)}`);
     }
