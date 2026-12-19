@@ -130,19 +130,33 @@ export async function fetchReadme(
   owner: string,
   repo: string,
   token?: string | null,
+  maxBytes = 32_000,
 ): Promise<string | null> {
-  let res: Response;
   try {
-    res = await fetch(`${GH}/repos/${owner}/${repo}/readme`, {
+    const res = await fetch(`${GH}/repos/${owner}/${repo}/readme`, {
       headers: { ...buildHeaders(token), Accept: 'application/vnd.github.raw' },
     });
+    if (!res.ok) return null;
+    if (!res.body) return '';
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    let bytes = 0;
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      const chunk = value.subarray(0, maxBytes - bytes);
+      bytes += chunk.byteLength;
+      text += decoder.decode(chunk, { stream: true });
+    }
+    await reader.cancel().catch(() => {});
+    // Flush the decoder. A character cut by the byte limit decodes to one
+    // U+FFFD; drop it so the text ends on the last whole character.
+    const tail = decoder.decode();
+    return text + (tail.endsWith('\uFFFD') ? tail.slice(0, -1) : tail);
   } catch {
     return null;
   }
-  if (!res.ok) return null;
-  const text = await res.text();
-  // Cap to ~32k to keep prompt budgets predictable.
-  return text.length > 32_000 ? text.slice(0, 32_000) : text;
 }
 
 /**

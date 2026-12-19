@@ -10,6 +10,11 @@ the same topic again. Reading and saving are separate learner actions.
 
 ```mermaid
 flowchart TD
+    Connect["Connect a GitHub repository"] --> README{"README available?"}
+    README -->|Yes| Starter["Generate a cited starter lesson from bounded README text"]
+    Starter -->|Success| Read
+    README -->|No| Queue["Queue an empty overview"]
+    Starter -->|Generation unavailable| Queue
     Request["Request a topic for a connected repo"] --> Match{"Published lesson for this topic and language?"}
     Match -->|Yes| Read["Open the lesson in the reader"]
     Match -->|No| Generate["Generate a lesson and store it with its sources"]
@@ -17,7 +22,13 @@ flowchart TD
     Read --> Progress["Record the learner's read or save action"]
 ```
 
-Follow [lesson generation](api/src/functions/generateLesson.ts) and
+Starter generation uses the same quota and budget checks as other lessons.
+If the README cannot be fetched or generation fails, connecting the repository
+still succeeds with a queued overview.
+
+Follow [repository onboarding](api/src/functions/addRepo.ts),
+[GitHub README retrieval](api/src/shared/github.ts),
+[lesson generation](api/src/functions/generateLesson.ts), and
 [learner state updates](api/src/functions/updateLessonState.ts).
 
 ## Research question
