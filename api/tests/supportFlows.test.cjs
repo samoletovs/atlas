@@ -10,6 +10,7 @@ function backend(options = {}) {
   const shares = [];
   const reads = [];
   const lessons = [];
+  const writes = [];
   const requests = [];
   const modelRequests = [];
   const stream = { read: 0, cancelled: false };
@@ -55,6 +56,7 @@ function backend(options = {}) {
         },
       }),
       items: { create: async row => {
+        writes.push(row.status);
         if (lessons.some(old => old.id === row.id && old.repoId === row.repoId)) {
           throw Object.assign(new Error('Conflict'), { code: 409 });
         }
@@ -104,6 +106,17 @@ function backend(options = {}) {
       estimateInputTokens: () => 1,
     },
   };
+  if (options.generationResponse) {
+    // Stores the published starter, then answers without returning it.
+    stubs['functions/generateLesson.ts'] = {
+      MAX_DOCUMENT_BYTES: 16_000,
+      generateLessonForRepo: async (r, req, ctx, sourceUrl, lessonId) => {
+        writes.push('published');
+        lessons.push({ id: lessonId, repoId: r.repoId, ownerId: r.ownerLogin, status: 'published', body: 'Stored', citations: [sourceUrl] });
+        return options.generationResponse;
+      },
+    };
+  }
   function load(relative) {
     const key = relative.replaceAll('\\', '/');
     if (stubs[key]) return stubs[key];
@@ -127,7 +140,7 @@ function backend(options = {}) {
             read: async () => {
               if (options.readmeStreamError) throw new Error('Stream failure');
               if (offset >= bytes.length) return { done: true };
-              const value = bytes.subarray(offset, offset + 1024);
+              const value = bytes.subarray(offset, offset + (options.readmeChunkBytes ?? 1024));
               offset += value.length;
               stream.read += value.length;
               return { done: false, value };
@@ -170,7 +183,7 @@ function backend(options = {}) {
     error() {},
   };
   const add = (login, url) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url }), ctx);
-  return { repos, shares, reads, lessons, requests, modelRequests, stream, auth, request, ctx, add, load };
+  return { repos, shares, reads, lessons, writes, requests, modelRequests, stream, auth, request, ctx, add, load };
 }
 
 test('third-party repositories resolve the stored owner partition and preserve owner/member permissions', async () => {
@@ -332,3 +345,26 @@ for (const [label, options] of [
     if (!options.modelError && !options.lessonWriteError) assert.equal(api.modelRequests.length, 0);
   });
 }
+
+for (const [label, generationResponse] of [
+  ['a non-201 response', { status: 500, jsonBody: { error: 'Late failure' } }],
+  ['a 201 response without a body', { status: 201 }],
+]) {
+  test(`returns the stored published starter after ${label} without a second write`, async () => {
+    const api = backend({ readme: 'Project overview', generationResponse });
+    const result = await api.add('reader', 'https://github.com/upstream/project');
+    assert.equal(result.status, 201);
+    assert.equal(result.jsonBody.starterLesson.status, 'published');
+    assert.equal(result.jsonBody.starterLesson.id, api.lessons[0].id);
+    assert.equal(api.lessons.length, 1);
+    assert.deepEqual(api.writes, ['published']);
+  });
+}
+
+test('README byte limit keeps whole characters and drops a character cut by the limit', async () => {
+  const api = backend({ readme: 'abcdefgh😀z', readmeChunkBytes: 3 });
+  const { fetchReadme } = api.load('shared/github.ts');
+  assert.equal(await fetchReadme('upstream', 'project', null, 12), 'abcdefgh😀');
+  assert.equal(await fetchReadme('upstream', 'project', null, 10), 'abcdefgh');
+  assert.equal(await fetchReadme('upstream', 'project', null, 64), 'abcdefgh😀z');
+});

@@ -150,7 +150,10 @@ export async function fetchReadme(
       text += decoder.decode(chunk, { stream: true });
     }
     await reader.cancel().catch(() => {});
-    return text;
+    // Flush the decoder. A character cut by the byte limit decodes to one
+    // U+FFFD; drop it so the text ends on the last whole character.
+    const tail = decoder.decode();
+    return text + (tail.endsWith('\uFFFD') ? tail.slice(0, -1) : tail);
   } catch {
     return null;
   }

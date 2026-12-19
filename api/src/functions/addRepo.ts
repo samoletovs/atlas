@@ -46,6 +46,21 @@ function slugify(s: string): string {
     .slice(0, 50);
 }
 
+/** The stored starter when it is published; null when absent, queued or unreadable. */
+async function readPublishedStarter(
+  id: string,
+  repoId: string,
+  ctx: InvocationContext,
+): Promise<LessonV2 | null> {
+  try {
+    const { resource } = await lessonsV2Container().item(id, repoId).read<LessonV2>();
+    return resource?.status === 'published' ? resource : null;
+  } catch (e) {
+    ctx.log(`addRepo: starter lesson recovery failed: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
+
 export async function addRepo(
   req: HttpRequest,
   ctx: InvocationContext,
@@ -187,6 +202,7 @@ export async function addRepo(
   ctx.log(`addRepo: created ${repoId} owned by ${userId}`);
 
   let starterLesson: LessonV2 | null = null;
+  let generationStarted = false;
   const slug = slugify(meta.name) || 'overview';
   const starterId = `lesson-en-${slug}-overview-${Date.now().toString(36)}`;
   try {
@@ -201,6 +217,7 @@ export async function addRepo(
         bytes += charBytes;
       }
       if (sourceContext.trim()) {
+        generationStarted = true;
         const result = await generateLessonForRepo(
           { principal, userId, repoId, ownerLogin: userId, role: 'owner', repo: newRepo },
           { json: async () => ({
@@ -225,11 +242,20 @@ export async function addRepo(
     ctx.log(`addRepo: README lesson generation failed: ${e instanceof Error ? e.message : String(e)}`);
   }
 
+  // Generation can store the lesson and still not return it: a non-201
+  // response, a missing body or a later exception. Reuse the stored lesson
+  // instead of queueing a second starter.
+  if (!starterLesson && generationStarted) {
+    starterLesson = await readPublishedStarter(starterId, repoId, ctx);
+  }
+
   if (starterLesson) {
     return { status: 201, jsonBody: { repo: createdRepo, starterLesson } };
   }
 
   // Keep the queued overview if the README or generation is unavailable.
+  // `create` never replaces a stored lesson: if the read above could not see a
+  // published starter, this write conflicts and the published lesson stays.
   try {
     const lessons = lessonsV2Container();
     starterLesson = {
@@ -254,13 +280,7 @@ export async function addRepo(
     starterLesson = (createdLesson as LessonV2 | undefined) ?? starterLesson;
   } catch (e) {
     ctx.log(`addRepo: starter lesson seed failed: ${e instanceof Error ? e.message : String(e)}`);
-    starterLesson = null;
-    try {
-      const { resource } = await lessonsV2Container().item(starterId, repoId).read<LessonV2>();
-      starterLesson = resource?.status === 'published' ? resource : null;
-    } catch (readError) {
-      ctx.log(`addRepo: starter lesson recovery failed: ${readError instanceof Error ? readError.message : String(readError)}`);
-    }
+    starterLesson = await readPublishedStarter(starterId, repoId, ctx);
   }
 
   return {
