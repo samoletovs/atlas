@@ -12,9 +12,8 @@
  *   3. Upserts a `repos` doc with `ownerId = caller`, `visibility = 'private'`.
  *      The caller is now the owner of this atlas namespace, regardless of
  *      who owns the upstream GitHub repo.
- *   4. Queues 1 starter lesson seeded from the README so the repo isn't empty.
- *      This queue does NOT count against the daily generation cap because
- *      it doesn't trigger an LLM call until the owner clicks "Generate".
+ *   4. Generates a starter lesson from the README when available, subject to
+ *      the normal generation limits; otherwise queues an empty overview.
  *
  * Returns: { repo, starterLesson }.
  */
@@ -33,9 +32,11 @@ import {
   parseGithubUrl,
   getGithubTokenFromRequest,
   fetchRepoMetadata,
+  fetchReadme,
 } from '../shared/github.js';
 import { decryptSecret } from '../shared/crypto.js';
 import { AmbiguousRepoError, findRepoById } from '../shared/repos.js';
+import { generateLessonForRepo, MAX_DOCUMENT_BYTES } from './generateLesson.js';
 
 function slugify(s: string): string {
   return s
@@ -43,6 +44,21 @@ function slugify(s: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 50);
+}
+
+/** The stored starter when it is published; null when absent, queued or unreadable. */
+async function readPublishedStarter(
+  id: string,
+  repoId: string,
+  ctx: InvocationContext,
+): Promise<LessonV2 | null> {
+  try {
+    const { resource } = await lessonsV2Container().item(id, repoId).read<LessonV2>();
+    return resource?.status === 'published' ? resource : null;
+  } catch (e) {
+    ctx.log(`addRepo: starter lesson recovery failed: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
 }
 
 export async function addRepo(
@@ -185,16 +201,65 @@ export async function addRepo(
   const { resource: createdRepo } = await reposRef.items.create(newRepo);
   ctx.log(`addRepo: created ${repoId} owned by ${userId}`);
 
-  // Queue a starter "Welcome / Repo overview" lesson. The body stays empty
-  // until the owner clicks Generate (or until a future scheduled job picks
-  // it up). This is just to give the new repo something to look at in the
-  // "Coming soon" section.
   let starterLesson: LessonV2 | null = null;
+  let generationStarted = false;
+  const slug = slugify(meta.name) || 'overview';
+  const starterId = `lesson-en-${slug}-overview-${Date.now().toString(36)}`;
+  try {
+    const readme = await fetchReadme(ghOwner, ghRepo, ghToken, MAX_DOCUMENT_BYTES);
+    if (readme?.trim()) {
+      let sourceContext = '';
+      let bytes = 0;
+      for (const char of readme) {
+        const charBytes = Buffer.byteLength(char, 'utf8');
+        if (bytes + charBytes > MAX_DOCUMENT_BYTES) break;
+        sourceContext += char;
+        bytes += charBytes;
+      }
+      if (sourceContext.trim()) {
+        generationStarted = true;
+        const result = await generateLessonForRepo(
+          { principal, userId, repoId, ownerLogin: userId, role: 'owner', repo: newRepo },
+          { json: async () => ({
+            title: `Welcome to ${meta.name}`,
+            topic: 'overview',
+            depth: 'intro',
+            language: 'en',
+            source_type: 'document',
+            source_name: 'README.md',
+            source_context: sourceContext,
+          }) },
+          ctx,
+          `https://github.com/${ghOwner}/${ghRepo}#readme`,
+          starterId,
+        );
+        if (result.status === 201 && result.jsonBody) {
+          starterLesson = result.jsonBody as LessonV2;
+        }
+      }
+    }
+  } catch (e) {
+    ctx.log(`addRepo: README lesson generation failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+
+  // Generation can store the lesson and still not return it: a non-201
+  // response, a missing body or a later exception. Reuse the stored lesson
+  // instead of queueing a second starter.
+  if (!starterLesson && generationStarted) {
+    starterLesson = await readPublishedStarter(starterId, repoId, ctx);
+  }
+
+  if (starterLesson) {
+    return { status: 201, jsonBody: { repo: createdRepo, starterLesson } };
+  }
+
+  // Keep the queued overview if the README or generation is unavailable.
+  // `create` never replaces a stored lesson: if the read above could not see a
+  // published starter, this write conflicts and the published lesson stays.
   try {
     const lessons = lessonsV2Container();
-    const slug = slugify(meta.name) || 'overview';
     starterLesson = {
-      id: `lesson-en-${slug}-overview-${Date.now().toString(36)}`,
+      id: starterId,
       repoId,
       ownerId: userId,
       title: `Welcome to ${meta.name}`,
@@ -214,10 +279,8 @@ export async function addRepo(
     const { resource: createdLesson } = await lessons.items.create(starterLesson);
     starterLesson = (createdLesson as LessonV2 | undefined) ?? starterLesson;
   } catch (e) {
-    // Don't fail the whole request if seeding the lesson fails — the repo is
-    // already created and the owner can queue lessons themselves.
     ctx.log(`addRepo: starter lesson seed failed: ${e instanceof Error ? e.message : String(e)}`);
-    starterLesson = null;
+    starterLesson = await readPublishedStarter(starterId, repoId, ctx);
   }
 
   return {

@@ -18,7 +18,7 @@
  */
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from '@azure/functions';
 import { lessonsV2Container, LessonV2 } from '../shared/cosmos.js';
-import { resolveRequest, isHttpResponse, requireOwner } from '../shared/auth.js';
+import { resolveRequest, isHttpResponse, requireOwner, ResolvedRequest } from '../shared/auth.js';
 import { checkQuota } from '../shared/quota.js';
 import { BudgetReservationError, checkBudget, recordEstimatedCost } from '../shared/budget.js';
 import { completionOptions, estimateInputTokens, getOpenAIClientForUser, TextMessage } from '../shared/openaiClient.js';
@@ -39,7 +39,7 @@ interface GenerateBody {
   source_context?: string;
 }
 
-const MAX_DOCUMENT_BYTES = 16_000;
+export const MAX_DOCUMENT_BYTES = 16_000;
 
 const LIBRARIAN_INSTRUCTIONS = `You are atlas — a personal teacher for a working consultant pivoting
 from D365 functional work toward Azure / agentic solutions. Your job is to write phone-readable
@@ -303,6 +303,16 @@ export async function generateLesson(
   if (isHttpResponse(r)) return r;
   const ownerCheck = requireOwner(r);
   if (isHttpResponse(ownerCheck)) return ownerCheck;
+  return generateLessonForRepo(r, req, ctx);
+}
+
+export async function generateLessonForRepo(
+  r: ResolvedRequest,
+  req: Pick<HttpRequest, 'json'>,
+  ctx: InvocationContext,
+  sourceUrl?: string,
+  lessonId?: string,
+): Promise<HttpResponseInit> {
   const { userId, repoId, ownerLogin } = r;
 
   // Daily generation cap. Sam (and anything in ATLAS_UNCAPPED_USERS) is exempt.
@@ -398,7 +408,7 @@ export async function generateLesson(
 
   const slug = slugify(generated.title) || slugify(topic) || 'untitled';
   const lesson: LessonV2 = {
-    id: `lesson-${language}-${slug}-${Date.now().toString(36)}`,
+    id: lessonId ?? `lesson-${language}-${slug}-${Date.now().toString(36)}`,
     repoId,
     ownerId: ownerLogin,
     title: generated.title,
@@ -411,8 +421,10 @@ export async function generateLesson(
     source_event: body.source_type === 'document'
       ? {
           type: 'document',
-          ref: body.source_name!,
-          summary: `Generated from uploaded document: ${body.source_name}`,
+          ref: sourceUrl ?? body.source_name!,
+          summary: sourceUrl
+            ? `Generated from repository README: ${body.source_name}`
+            : `Generated from uploaded document: ${body.source_name}`,
         }
       : body.source_lesson_id
         ? {
@@ -425,6 +437,10 @@ export async function generateLesson(
     language,
     created_at: new Date().toISOString(),
   };
+
+  if (sourceUrl && !lesson.citations.includes(sourceUrl)) {
+    lesson.citations.push(sourceUrl);
+  }
 
   const { resource } = await container.items.create(lesson);
   ctx.log(`generateLesson: created ${lesson.id} [${language}] ${topic} (${lesson.body.length} chars, repo=${repoId})`);
