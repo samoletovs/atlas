@@ -34,6 +34,27 @@ test('backlog treats saved unread as available and queued suggestions as queued,
   expect(buildTopicBacklog([...lessons].reverse(), progress)).toEqual(backlog);
 });
 
+test('queued lessons take precedence over published and read lessons for the same topic', () => {
+  const lessons = [
+    { id: 'source', topic: 'source', depth: 'intro' as const, status: 'published',
+      suggested_next: [
+        { topic: 'unread-topic', title: 'Unread topic', rationale: 'Suggested.' },
+        { topic: 'read-topic', title: 'Read topic', rationale: 'Suggested.' },
+      ] },
+    { id: 'unread', topic: 'unread-topic', depth: 'intro' as const, status: 'published' },
+    { id: 'unread-queued', topic: 'unread-topic', depth: 'intermediate' as const, status: 'queued' },
+    { id: 'read', topic: 'read-topic', depth: 'intro' as const, status: 'published' },
+    { id: 'read-queued', topic: 'read-topic', depth: 'intermediate' as const, status: 'queued' },
+    { id: 'only-queued', topic: 'only-queued', depth: 'intro' as const, status: 'queued' },
+  ];
+  const progress = new Map([['read', { status: 'read' as const }]]);
+  const backlog = buildTopicBacklog(lessons, progress);
+  for (const topic of ['unread-topic', 'read-topic', 'only-queued']) {
+    expect(backlog.find((entry) => entry.topic === topic)).toMatchObject({ status: 'queued', priority: 1 });
+  }
+  expect(buildTopicBacklog([...lessons].reverse(), progress)).toEqual(backlog);
+});
+
 interface FakeLesson extends ScorableLesson {
   id: string;
 }

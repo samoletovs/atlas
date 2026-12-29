@@ -59,6 +59,7 @@ separate from ready lessons.
 **Topics** starts with a readable index, with the existing relationship graph available
 as an optional view. Its backlog lists missing suggestions before available, queued,
 and covered topics; a confirmed read counts as covered, but saving alone does not.
+A queued lesson takes precedence over available or covered status for the same topic.
 Suggestions are not verified prerequisites, and owners can queue missing topics for
 later generation. **Saved** and **History** keep revisiting straightforward. A focused
 reader retains source references, citations, contextual questions, feedback and next

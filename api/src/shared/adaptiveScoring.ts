@@ -44,7 +44,8 @@ interface BacklogLesson extends ScorableLesson {
 
 /**
  * Suggestions are candidates for study, not verified prerequisites.
- * A confirmed read covers a topic; saved interest alone does not.
+ * A confirmed read covers a topic; saved interest alone does not. Queued
+ * lessons take precedence over both available and covered topics.
  */
 export function buildTopicBacklog(
   lessons: BacklogLesson[],
@@ -79,9 +80,17 @@ export function buildTopicBacklog(
     if (lesson.status === 'published' && progressByLesson.get(lesson.id)?.status === 'read') {
       entry.status = 'covered';
       entry.priority = 0;
-    } else if (lesson.status === 'queued' && entry.status === 'missing') {
+    }
+  }
+  for (const lesson of lessons) {
+    const topic = lesson.topic.trim();
+    if (lesson.status !== 'queued' || !topic) continue;
+    const entry = entries.get(topic);
+    if (entry) {
       entry.status = 'queued';
       entry.priority = 1;
+    } else {
+      entries.set(topic, { topic, title: topic, status: 'queued', priority: 1 });
     }
   }
   return [...entries.values()].sort((a, b) =>
