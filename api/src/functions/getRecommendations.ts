@@ -25,7 +25,7 @@ import {
   LessonProgress,
 } from '../shared/cosmos.js';
 import { resolveRequest, isHttpResponse } from '../shared/auth.js';
-import { buildTopicProfile, scoreLesson } from '../shared/adaptiveScoring.js';
+import { buildTopicBacklog, buildTopicProfile, scoreLesson } from '../shared/adaptiveScoring.js';
 
 export interface LessonRecommendation extends Omit<LessonV2, 'status'> {
   /** Why this lesson is recommended at this position. */
@@ -67,13 +67,13 @@ export async function getRecommendations(
     progressRows.map((p) => [p.lessonId, p]),
   );
 
-  // 2) Fetch all published lessons for this repo+lang.
+  // 2) Fetch published and queued lessons for this repo+lang.
   const lessons = lessonsV2Container();
   const { resources: allLessons } = await lessons.items
     .query<LessonV2>(
       {
         query:
-          'SELECT * FROM c WHERE c.repoId = @rid AND c.language = @lang AND c.status = "published" ORDER BY c.created_at DESC',
+          'SELECT * FROM c WHERE c.repoId = @rid AND c.language = @lang AND c.status IN ("published", "queued") ORDER BY c.created_at DESC',
         parameters: [
           { name: '@rid', value: repoId },
           { name: '@lang', value: lang },
@@ -83,11 +83,14 @@ export async function getRecommendations(
     )
     .fetchAll();
 
-  // 3) Only unread lessons are recommendation candidates.
-  const unreadLessons = allLessons.filter((l) => progressByLesson.get(l.id)?.status !== 'read');
+  const publishedLessons = allLessons.filter((l) => l.status === 'published');
+  const backlog = buildTopicBacklog(allLessons, progressByLesson);
+
+  // 3) Only unread published lessons are recommendation candidates.
+  const unreadLessons = publishedLessons.filter((l) => progressByLesson.get(l.id)?.status !== 'read');
 
   // 4) Saved interest includes unread lessons; reading coverage still requires a confirmed read.
-  const topicProfile = buildTopicProfile(allLessons, progressByLesson, (l) => l.id);
+  const topicProfile = buildTopicProfile(publishedLessons, progressByLesson, (l) => l.id);
 
   // 5) Score each unread lesson and sort descending.
   const scored: LessonRecommendation[] = unreadLessons.map((l) => {
@@ -114,7 +117,7 @@ export async function getRecommendations(
     `getRecommendations: ${scored.length} lessons (lang=${lang}, repo=${repoId}, user=${userId})`,
   );
 
-  return { status: 200, jsonBody: { lessons: scored } };
+  return { status: 200, jsonBody: { lessons: scored, backlog } };
 }
 
 app.http('getRecommendations', {

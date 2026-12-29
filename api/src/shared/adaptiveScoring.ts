@@ -27,6 +27,67 @@ export interface ScorableProgress {
   saved?: boolean;
 }
 
+export interface TopicBacklogEntry {
+  topic: string;
+  title: string;
+  status: 'missing' | 'available' | 'queued' | 'covered';
+  priority: number;
+  rationale?: string;
+  source_lesson_id?: string;
+}
+
+interface BacklogLesson extends ScorableLesson {
+  id: string;
+  status: string;
+  suggested_next?: { topic: string; title: string; rationale: string }[];
+}
+
+/**
+ * Suggestions are candidates for study, not verified prerequisites.
+ * A confirmed read covers a topic; saved interest alone does not.
+ */
+export function buildTopicBacklog(
+  lessons: BacklogLesson[],
+  progressByLesson: Map<string, ScorableProgress>,
+): TopicBacklogEntry[] {
+  const entries = new Map<string, TopicBacklogEntry>();
+  const published = lessons.filter((lesson) => lesson.status === 'published');
+  for (const lesson of published) {
+    const topic = lesson.topic.trim();
+    if (topic && !entries.has(topic)) entries.set(topic, { topic, title: topic, status: 'available', priority: 2 });
+  }
+  for (const lesson of published) {
+    for (const suggestion of lesson.suggested_next ?? []) {
+      const topic = (suggestion.topic ?? '').trim();
+      if (!topic) continue;
+      const title = (suggestion.title ?? '').trim() || topic;
+      const candidate = { topic, title, rationale: suggestion.rationale, source_lesson_id: lesson.id };
+      const current = entries.get(topic);
+      if (!current) {
+        entries.set(topic, { ...candidate, status: 'missing', priority: 3 });
+      } else if (!current.source_lesson_id
+        || JSON.stringify([title, lesson.id, suggestion.rationale]) <
+          JSON.stringify([current.title, current.source_lesson_id, current.rationale])) {
+        Object.assign(current, candidate);
+      }
+    }
+  }
+  for (const lesson of lessons) {
+    const topic = lesson.topic.trim();
+    const entry = entries.get(topic);
+    if (!entry) continue;
+    if (lesson.status === 'published' && progressByLesson.get(lesson.id)?.status === 'read') {
+      entry.status = 'covered';
+      entry.priority = 0;
+    } else if (lesson.status === 'queued' && entry.status === 'missing') {
+      entry.status = 'queued';
+      entry.priority = 1;
+    }
+  }
+  return [...entries.values()].sort((a, b) =>
+    b.priority - a.priority || (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0));
+}
+
 /**
  * Build reading coverage and saved interest independently for this repo.
  */

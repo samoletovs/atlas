@@ -31,14 +31,15 @@ function endpoints({ forbidden = false, readAll = false, savedUnread = false } =
   const itemReads = [];
   const authRequests = [];
   const lessons = [
-    { id: 'intro', topic: 'deployment', depth: 'intro', created_at: '2026-01-01' },
+    { id: 'intro', topic: 'deployment', depth: 'intro', created_at: '2026-01-01',
+      suggested_next: [{ title: 'Foundations', topic: 'foundation', rationale: 'A suggested starting point.' }] },
     { id: 'next', topic: 'deployment', depth: 'intermediate', created_at: '2026-01-02' },
     { id: 'deep', topic: 'deployment', depth: 'deep', created_at: '2026-01-03' },
     { id: 'recommended-lesson', topic: 'storage', depth: 'intermediate', created_at: '2026-01-04' },
   ].map(lesson => ({
     ...lesson, repoId: 'example-repo', ownerId: 'example-owner', language: 'en',
     title: `Example ${lesson.id}`, status: 'published', body: 'Synthetic lesson.',
-    citations: [], suggested_next: [], read_minutes: 4,
+    citations: [], suggested_next: lesson.suggested_next ?? [], read_minutes: 4,
   }));
   const progress = (savedUnread ? [lessons[2]] : readAll ? lessons : [lessons[0]]).map(lesson => ({
     id: `example-reader_${lesson.id}`, userId: 'example-reader', repoId: 'example-repo',
@@ -54,7 +55,7 @@ function endpoints({ forbidden = false, readAll = false, savedUnread = false } =
           record.repoId === parameters.get('@rid')
           && (kind === 'progress'
             ? record.userId === parameters.get('@uid')
-            : record.language === parameters.get('@lang') && record.status === 'published')) }) };
+            : record.language === parameters.get('@lang') && ['published', 'queued'].includes(record.status))) }) };
       },
     },
     item(id, partitionKey) {
@@ -113,6 +114,22 @@ test('recommendations return the existing ranking contract, scoped to the reader
   assert.equal(api.queries[0].options.partitionKey, 'example-reader');
   assert.equal(api.queries[1].options.partitionKey, 'example-repo');
   assert.equal(api.authRequests.length, 1);
+});
+
+test('backlog prioritizes missing suggestions over available and read topics', async () => {
+  const api = endpoints();
+  const response = await api.recommendations.getRecommendations(api.request(), api.context);
+  const backlog = response.jsonBody.backlog;
+  const missing = backlog.find(entry => entry.topic === 'foundation');
+  const available = backlog.find(entry => entry.topic === 'storage');
+  const covered = backlog.find(entry => entry.topic === 'deployment');
+  assert.equal(missing.status, 'missing');
+  assert.equal(missing.title, 'Foundations');
+  assert.equal(missing.source_lesson_id, 'intro');
+  assert.equal(available.status, 'available');
+  assert.equal(covered.status, 'covered');
+  assert.ok(missing.priority > available.priority && available.priority > covered.priority);
+  assert.equal(backlog[0].topic, 'foundation');
 });
 
 test('unread saved lessons boost their topic without implying that its depth was read', async () => {
