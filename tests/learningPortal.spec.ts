@@ -297,6 +297,25 @@ test.describe('Clearway local learning portal', () => {
     });
   }
 
+  test('shows a prioritized topic backlog and queues a missing suggestion', async ({ page, portal }) => {
+    await portal.goto('/atlas');
+    const backlog = main(page).getByRole('region', { name: 'Topic backlog' });
+    const missing = backlog.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Rollback automation', exact: true }) });
+    await expect(missing).toContainText('missing · priority 3');
+    await expect(backlog).toContainText('covered · priority 0');
+    const request = page.waitForRequest((candidate) => new URL(candidate.url()).pathname === '/api/lessons/queue');
+    await missing.getByRole('button', { name: 'Queue lesson' }).click();
+    const sent = await request;
+    expect(new URL(sent.url()).searchParams.get('repoId')).toBe(REPOS[0].repoId);
+    expect(sent.postDataJSON()).toMatchObject({ title: 'Rollback automation', topic: 'rollback-automation', language: 'en', depth: 'intro' });
+    await expect(missing).toContainText('queued · priority 1');
+    expect(portal.lessons().all.find((lesson) => lesson.topic === 'rollback-automation')).toMatchObject({ status: 'queued' });
+    await page.reload();
+    await expect(main(page).getByRole('region', { name: 'Topic backlog' })
+      .getByRole('article').filter({ has: page.getByRole('heading', { name: 'Rollback automation', exact: true }) }))
+      .toContainText('queued · priority 1');
+  });
+
   test('does not revive an old Topics generation after returning to the same repository', async ({ page, portal }) => {
     const older = portal.holdNextPost('/api/lessons/generate');
     const newer = portal.holdNextPost('/api/lessons/generate');
@@ -390,6 +409,10 @@ test.describe('Clearway local learning portal', () => {
       await expect(main(page).getByRole('status').filter({ hasText: /your feedback is saved/ })).toBeVisible();
       expect(recommended.feedback_comment).toBe('A useful member view.');
       expect(portal.requests.filter((request) => /\/(generate|queue)$/.test(request.pathname))).toEqual([]);
+      await portal.goto('/atlas');
+      const backlog = main(page).getByRole('region', { name: 'Topic backlog' });
+      await expect(backlog.getByText('missing · priority 3')).toBeVisible();
+      await expect(backlog.getByRole('button', { name: 'Queue lesson' })).toHaveCount(0);
     });
   });
 

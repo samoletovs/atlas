@@ -20,6 +20,8 @@ flowchart TD
     Match -->|No| Generate["Generate a lesson and store it with its sources"]
     Generate --> Read
     Read --> Progress["Record the learner's read or save action"]
+    Progress --> Backlog["Prioritize suggested topics by coverage"]
+    Backlog -->|Owner queues a missing topic| TopicQueue["Store a queued lesson"]
 ```
 
 Starter generation uses the same quota and budget checks as other lessons.
@@ -28,8 +30,10 @@ still succeeds with a queued overview.
 
 Follow [repository onboarding](api/src/functions/addRepo.ts),
 [GitHub README retrieval](api/src/shared/github.ts),
-[lesson generation](api/src/functions/generateLesson.ts), and
-[learner state updates](api/src/functions/updateLessonState.ts).
+[lesson generation](api/src/functions/generateLesson.ts),
+[learner state updates](api/src/functions/updateLessonState.ts),
+[topic backlog](api/src/functions/getRecommendations.ts), and
+[lesson queue](api/src/functions/queueLesson.ts).
 
 ## Research question
 
@@ -53,7 +57,11 @@ items remain useful even when there is nothing new to read; queued content is cl
 separate from ready lessons.
 
 **Topics** starts with a readable index, with the existing relationship graph available
-as an optional view. **Saved** and **History** keep revisiting straightforward. A focused
+as an optional view. Its backlog lists missing suggestions before available, queued,
+and covered topics; a confirmed read counts as covered, but saving alone does not.
+A queued lesson takes precedence over available or covered status for the same topic.
+Suggestions are not verified prerequisites, and owners can queue missing topics for
+later generation. **Saved** and **History** keep revisiting straightforward. A focused
 reader retains source references, citations, contextual questions, feedback and next
 suggestions without turning the home page into a chatbot or a deployment dashboard.
 

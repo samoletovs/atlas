@@ -3,6 +3,7 @@
  */
 import { RECOMMENDATIONS_PATH } from './apiRoutes';
 import { recoverLessonSuggestions } from '../../api/src/shared/lessonSuggestions';
+import type { TopicBacklogEntry } from '../../api/src/shared/adaptiveScoring';
 
 export interface ClientPrincipal {
   userId: string;
@@ -487,6 +488,15 @@ export async function getRecommendations(
   if (!res.ok) throw new Error(`getRecommendations failed: ${res.status}`);
   const data = (await res.json()) as { lessons: LearningPathLesson[] };
   return data.lessons.map(recoverLessonSuggestions);
+}
+
+export async function getTopicBacklog(lang: string, repoId?: string): Promise<TopicBacklogEntry[]> {
+  const url = withRepoId(`${RECOMMENDATIONS_PATH}?lang=${encodeURIComponent(lang)}`, repoId);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`getTopicBacklog failed: ${res.status}`);
+  const data = (await res.json()) as { backlog?: TopicBacklogEntry[] };
+  if (!Array.isArray(data.backlog)) throw new Error('Topic backlog is unavailable');
+  return data.backlog;
 }
 
 // ---------- GitHub PAT management (Settings page) ----------
