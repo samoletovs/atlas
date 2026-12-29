@@ -79,6 +79,7 @@ function endpoints({ forbidden = false, readAll = false, savedUnread = false } =
       isHttpResponse: value => typeof value.status === 'number',
     },
     '../shared/adaptiveScoring.js': load('../src/shared/adaptiveScoring.ts'),
+    '../shared/lessonSuggestions.js': load('../src/shared/lessonSuggestions.ts'),
   };
   const recommendations = load('../src/functions/getRecommendations.ts', dependencies);
   const lesson = load('../src/functions/getLesson.ts', {
@@ -89,7 +90,7 @@ function endpoints({ forbidden = false, readAll = false, savedUnread = false } =
     params: id ? { id } : {},
     query: new URLSearchParams({ repoId: 'example-repo', lang }),
   });
-  return { registrations, queries, itemReads, authRequests, recommendations, lesson, context, request };
+  return { registrations, queries, itemReads, authRequests, recommendations, lesson, context, request, lessons };
 }
 
 test('the canonical client URL and registered collection route cannot be mistaken for a lesson id', () => {
@@ -130,6 +131,13 @@ test('backlog prioritizes missing suggestions over available and read topics', a
   assert.equal(covered.status, 'covered');
   assert.ok(missing.priority > available.priority && available.priority > covered.priority);
   assert.equal(backlog[0].topic, 'foundation');
+});
+
+test('backlog recovers legacy suggestions from published lesson bodies', async () => {
+  const api = endpoints();
+  api.lessons[0].body = '## What to learn next\n\n{"title":"Legacy foundation","topic":"legacy-foundation","rationale":"Start here."}';
+  const response = await api.recommendations.getRecommendations(api.request(), api.context);
+  assert.equal(response.jsonBody.backlog.find(entry => entry.topic === 'legacy-foundation').status, 'missing');
 });
 
 test('unread saved lessons boost their topic without implying that its depth was read', async () => {

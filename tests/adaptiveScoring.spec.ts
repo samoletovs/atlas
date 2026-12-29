@@ -7,10 +7,32 @@
 import { test, expect } from '@playwright/test';
 import {
   buildTopicProfile,
+  buildTopicBacklog,
   scoreLesson,
   ScorableLesson,
   ScorableProgress,
 } from '../api/src/shared/adaptiveScoring';
+
+test('backlog treats saved unread as available and queued suggestions as queued, deterministically', () => {
+  const lessons = [
+    { id: 'a', topic: 'intro', depth: 'intro' as const, status: 'published',
+      suggested_next: [
+        { topic: 'missing', title: 'Missing foundation', rationale: 'Suggested next.' },
+        { topic: 'queued', title: 'Queued foundation', rationale: 'Suggested next.' },
+      ] },
+    { id: 'b', topic: 'available', depth: 'intermediate' as const, status: 'published', suggested_next: [] },
+    { id: 'c', topic: 'queued', depth: 'intro' as const, status: 'queued', suggested_next: [] },
+  ];
+  const progress = new Map([
+    ['a', { status: 'read' as const }],
+    ['b', { status: 'unread' as const, saved: true }],
+  ]);
+  const backlog = buildTopicBacklog(lessons, progress);
+  expect(backlog.map(({ topic, status }) => [topic, status])).toEqual([
+    ['missing', 'missing'], ['available', 'available'], ['queued', 'queued'], ['intro', 'covered'],
+  ]);
+  expect(buildTopicBacklog([...lessons].reverse(), progress)).toEqual(backlog);
+});
 
 interface FakeLesson extends ScorableLesson {
   id: string;

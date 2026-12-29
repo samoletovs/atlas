@@ -13,7 +13,8 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Lesson, listLessons, generateLessonNow } from '../lib/api';
+import { Lesson, listLessons, generateLessonNow, getTopicBacklog, queueLesson } from '../lib/api';
+import type { TopicBacklogEntry } from '../../api/src/shared/adaptiveScoring';
 import { useLang, useRepo } from '../App';
 import { useGenerationQuota } from '../lib/useGenerationQuota';
 import { GenerationQuotaNotice } from '../components/GenerationQuotaNotice';
@@ -266,6 +267,10 @@ function TopicAtlasContent({ repoId, lang, isOwner, hasRepos }: {
   const [generatingTopic, setGeneratingTopic] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [newTopicInput, setNewTopicInput] = useState('');
+  const [backlog, setBacklog] = useState<TopicBacklogEntry[] | null>(null);
+  const [backlogError, setBacklogError] = useState<string | null>(null);
+  const [queueingTopic, setQueueingTopic] = useState<string | null>(null);
+  const queueInFlight = useRef(false);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -288,6 +293,13 @@ function TopicAtlasContent({ repoId, lang, isOwner, hasRepos }: {
           key: contextKey, lessons: null,
           error: reason instanceof Error ? reason.message : String(reason),
         });
+      });
+    setBacklog(null);
+    setBacklogError(null);
+    getTopicBacklog(lang, repoId)
+      .then((items) => { if (active) setBacklog(items); })
+      .catch((reason: unknown) => {
+        if (active) setBacklogError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => { active = false; };
   }, [contextKey, lang, repoId, reload]);
@@ -352,6 +364,33 @@ function TopicAtlasContent({ repoId, lang, isOwner, hasRepos }: {
       .replace(/^-+|-+$/g, '')
       || input;
     await generateTopic(topic, input);
+  }
+
+  async function handleQueue(entry: TopicBacklogEntry) {
+    if (!isOwner || queueInFlight.current) return;
+    queueInFlight.current = true;
+    setQueueingTopic(entry.topic);
+    setBacklogError(null);
+    try {
+      const lesson = await queueLesson({
+        title: entry.title, topic: entry.topic, language: lang,
+        rationale: entry.rationale, source_lesson_id: entry.source_lesson_id, depth: 'intro',
+      }, repoId);
+      if (!mounted.current || activeContext.current !== contextKey) return;
+      setBacklog((items) => items?.map((item): TopicBacklogEntry => item.topic === entry.topic
+        ? { ...item, status: lesson.status === 'queued' ? 'queued' : 'available', priority: lesson.status === 'queued' ? 1 : 2 }
+        : item).sort((a, b) => b.priority - a.priority || (a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0)) ?? null);
+      setResult((current) => current.lessons && current.key === contextKey
+        ? { ...current, lessons: [lesson, ...current.lessons.filter((item) => item.id !== lesson.id)] }
+        : current);
+    } catch (reason) {
+      if (mounted.current && activeContext.current === contextKey) {
+        setBacklogError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      queueInFlight.current = false;
+      if (mounted.current && activeContext.current === contextKey) setQueueingTopic(null);
+    }
   }
 
   if (!hasRepos) {
@@ -475,6 +514,35 @@ function TopicAtlasContent({ repoId, lang, isOwner, hasRepos }: {
         )}
         {isOwner && <GenerationQuotaNotice quota={quota} className="error-inline" />}
       </header>
+
+      {mode === 'list' && (
+        <section className="topic-atlas-suggested" aria-label="Topic backlog">
+          <h2>Topic backlog</h2>
+          <p className="muted">Suggested topics, not verified prerequisites. Priority puts missing topics first.</p>
+          {backlogError && <p className="error-inline" role="alert">Backlog: {backlogError} <button type="button" className="btn-link" onClick={() => setReload((value) => value + 1)}>Retry</button></p>}
+          {!backlog && !backlogError && <p role="status">Loading topic backlog…</p>}
+          {backlog && backlog.length === 0 && <p className="muted">No topics to show yet.</p>}
+          {backlog && (
+            <div className="topic-atlas-list">
+              {backlog.map((entry) => (
+                <article key={entry.topic} className="topic-atlas-list-item">
+                  <header className="topic-atlas-list-head">
+                    <h3>{entry.title}</h3>
+                    <span className="topic-atlas-pill">{entry.status} · priority {entry.priority}</span>
+                  </header>
+                  {entry.rationale && <p className="muted">{entry.rationale}</p>}
+                  {isOwner && entry.status === 'missing' && (
+                    <button type="button" className="btn-link" disabled={!!queueingTopic}
+                      onClick={() => void handleQueue(entry)}>
+                      {queueingTopic === entry.topic ? 'Queueing…' : 'Queue lesson'}
+                    </button>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {graph.nodes.length === 0 ? (
         <section className="empty">

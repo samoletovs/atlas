@@ -1,5 +1,6 @@
 import { test as base, expect, type Page, type Request, type Route } from '@playwright/test';
 import { RECOMMENDATIONS_PATH } from '../../src/lib/apiRoutes';
+import { buildTopicBacklog } from '../../api/src/shared/adaptiveScoring';
 import type {
   AllowedRepo,
   AskResult,
@@ -444,9 +445,16 @@ export class PortalBackend {
           .filter((lesson) => source === 'all' || (source === 'saved' ? lesson.saved : lesson.status === source))
           .sort((a, b) => b.created_at.localeCompare(a.created_at));
       }
+      const progress = new Map(data.all.map((lesson) => [lesson.id, {
+        status: lesson.status === 'read' ? 'read' as const : 'unread' as const,
+        saved: lesson.saved,
+      }]));
+      const backlog = buildTopicBacklog(data.all.map((lesson) => ({
+        ...lesson, status: lesson.status === 'read' ? 'published' : lesson.status,
+      })), progress);
       const response = this.failures.has(source)
         ? { status: 503, json: { error: `Fixture ${source} source unavailable` } }
-        : { status: 200, json: { lessons: structuredClone(lessons) } };
+        : { status: 200, json: { lessons: structuredClone(lessons), backlog } };
       const hold = source === 'recommended'
         ? this.holds.find((candidate) => !candidate.released && candidate.repoId === repo.repoId && candidate.lang === lang)
         : undefined;

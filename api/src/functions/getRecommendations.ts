@@ -15,7 +15,7 @@
  *   3. Return all lessons sorted by score descending, with a `recommendation_reason`
  *      field added so the UI can explain each recommendation.
  *
- * Response: { lessons: LessonRecommendation[] }
+ * Response: { lessons: LessonRecommendation[], backlog: TopicBacklogEntry[] }
  */
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from '@azure/functions';
 import {
@@ -26,6 +26,7 @@ import {
 } from '../shared/cosmos.js';
 import { resolveRequest, isHttpResponse } from '../shared/auth.js';
 import { buildTopicBacklog, buildTopicProfile, scoreLesson } from '../shared/adaptiveScoring.js';
+import { recoverLessonSuggestions } from '../shared/lessonSuggestions.js';
 
 export interface LessonRecommendation extends Omit<LessonV2, 'status'> {
   /** Why this lesson is recommended at this position. */
@@ -84,7 +85,7 @@ export async function getRecommendations(
     .fetchAll();
 
   const publishedLessons = allLessons.filter((l) => l.status === 'published');
-  const backlog = buildTopicBacklog(allLessons, progressByLesson);
+  const backlog = buildTopicBacklog(allLessons.map(recoverLessonSuggestions), progressByLesson);
 
   // 3) Only unread published lessons are recommendation candidates.
   const unreadLessons = publishedLessons.filter((l) => progressByLesson.get(l.id)?.status !== 'read');
