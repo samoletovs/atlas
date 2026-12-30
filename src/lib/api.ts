@@ -353,13 +353,14 @@ export interface AddRepoResult {
   };
   starterLesson: Lesson | null;
   alreadyExisted?: boolean;
+  commitSources?: { sha: string; additions: number; deletions: number; areas: string[] }[];
 }
 
-export async function addRepo(githubUrl: string): Promise<AddRepoResult> {
+export async function addRepo(githubUrl: string, includeCommits?: boolean): Promise<AddRepoResult> {
   const res = await fetch('/api/repos', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ githubUrl }),
+    body: JSON.stringify({ githubUrl, includeCommits }),
   });
   if (!res.ok) {
     let detail = '';
