@@ -1,6 +1,6 @@
 /**
  * POST /api/repos
- * Body: { githubUrl: string }
+ * Body: { githubUrl: string, includeCommits?: boolean }
  *
  * Authenticated only. Any signed-in GitHub user can add a repo they have
  * access to (public always, private only if SWA is configured to expose
@@ -12,8 +12,8 @@
  *   3. Upserts a `repos` doc with `ownerId = caller`, `visibility = 'private'`.
  *      The caller is now the owner of this atlas namespace, regardless of
  *      who owns the upstream GitHub repo.
- *   4. Generates a starter lesson from the README when available, subject to
- *      the normal generation limits; otherwise queues an empty overview.
+ *   4. Generates a starter from the README and optional recent commit summaries,
+ *      subject to the normal generation limits; otherwise queues an empty overview.
  *
  * Returns: { repo, starterLesson }.
  */

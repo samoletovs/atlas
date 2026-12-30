@@ -140,7 +140,11 @@ function backend(options = {}) {
         if (/\/commits\/[a-f0-9]{40}$/.test(url)) {
           const commit = (options.commits ?? []).find(item => url.endsWith(item.sha));
           if (!commit || commit.unavailable) return { ok: false, status: 404 };
-          const bytes = Buffer.from(JSON.stringify({ files: commit.files }));
+          const stats = commit.stats ?? {
+            additions: (commit.files ?? []).reduce((total, file) => total + (file.additions ?? 0), 0),
+            deletions: (commit.files ?? []).reduce((total, file) => total + (file.deletions ?? 0), 0),
+          };
+          const bytes = Buffer.from(JSON.stringify({ files: commit.files, stats }));
           let done = false;
           return { ok: true, body: { getReader: () => ({
             read: async () => done ? { done: true } : (done = true, { done: false, value: bytes }),
@@ -348,6 +352,24 @@ test('unavailable commit lists and diffs retain the README or queued fallback', 
   assert.equal(JSON.parse(api.modelRequests[0].messages[1].content).recent_commits, undefined);
   const unavailable = backend({ commits: [{ sha: 'd'.repeat(40), unavailable: true }] });
   assert.equal((await unavailable.add('reader', 'https://github.com/upstream/project')).jsonBody.starterLesson.status, 'queued');
+});
+
+test('commit summaries use whole-commit counts and bound the number and size of diffs', async () => {
+  const commits = ['a', 'b', 'c', 'd'].map(char => ({
+    sha: char.repeat(40),
+    files: Array.from({ length: 31 }, (_, index) => ({
+      filename: index === 30 ? 'queue.ts' : 'project.ts',
+      patch: index === 30 ? '+ queue' : '+ change',
+      additions: 1, deletions: 0,
+    })),
+  }));
+  commits[1].files[0].patch = 'x'.repeat(256_001);
+  const api = backend({ commits });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.deepEqual(Array.from(result.jsonBody.commitSources, source => source.sha), [commits[0].sha, commits[2].sha]);
+  assert.equal(result.jsonBody.commitSources[0].additions, 31);
+  assert.equal(result.jsonBody.commitSources[0].areas.includes('queues'), false);
+  assert.equal(api.requests.filter(request => /\/commits\/[a-f0-9]{40}$/.test(request.url)).length, 3);
 });
 
 for (const [label, options] of [

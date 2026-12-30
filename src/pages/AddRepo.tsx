@@ -441,7 +441,7 @@ export function AddRepo() {
           onChange={event => setIncludeCommits(event.target.checked)} />
         {' '}Use recent commits in the starter lesson
       </label>
-      <p className="muted small">Uses up to three recent commits. Only change counts and selected topic categories are sent; commit messages, filenames, and code are not sent.</p>
+      <p className="muted small">Uses up to three recent commits. Only change counts and selected topic categories from the first 30 files per commit are sent; commit messages, filenames, and code are not sent.</p>
       </>
       )}
     </div>
