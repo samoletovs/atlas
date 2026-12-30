@@ -12,6 +12,7 @@ type Mode = 'browse' | 'url';
 interface AddedRepos {
   repoIds: string[];
   failures: string[];
+  activity: { repo: string; sha: string; additions: number; deletions: number; areas: string[] }[];
 }
 
 export function AddRepo() {
@@ -40,6 +41,9 @@ export function AddRepo() {
   const [progress, setProgress] = useState<string | null>(null);
   const [pendingAddition, setPendingAddition] = useState<AddedRepos | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [includeCommits, setIncludeCommits] = useState(true);
+  const [activity, setActivity] = useState<AddedRepos['activity']>([]);
+  const [completed, setCompleted] = useState(false);
   const mounted = useRef(true);
 
   useLayoutEffect(() => {
@@ -124,7 +128,8 @@ export function AddRepo() {
       if (!mounted.current) return;
       setRepoId(lastRepoId);
       setPendingAddition(null);
-      if (added.failures.length === 0) navigate('/');
+      if (added.failures.length === 0 && added.activity.length) setCompleted(true);
+      else if (added.failures.length === 0) navigate('/');
       else setBrowseError(`${added.repoIds.length} added. Could not add: ${added.failures.join('; ')}`);
     } catch (err) {
       if (mounted.current) {
@@ -143,7 +148,7 @@ export function AddRepo() {
     if (selected.size === 0 || busy || pendingAddition) return;
     setBusy(true);
     setBrowseError(null);
-    const added: AddedRepos = { repoIds: [], failures: [] };
+    const added: AddedRepos = { repoIds: [], failures: [], activity: [] };
     const failedKeys = new Set<string>();
     const succeededKeys = new Set<string>();
     const keys = [...selected];
@@ -152,8 +157,9 @@ export function AddRepo() {
       setProgress(`Adding ${index + 1} of ${keys.length}…`);
       const repoEntry = repos?.find(repo => `${repo.owner}/${repo.repo}` === key);
       try {
-        const result = await addRepoApi(repoEntry?.htmlUrl ?? `https://github.com/${key}`);
+        const result = await addRepoApi(repoEntry?.htmlUrl ?? `https://github.com/${key}`, includeCommits);
         added.repoIds.push(result.repo.repoId);
+        added.activity.push(...(result.commitSources ?? []).map(commit => ({ ...commit, repo: key })));
         succeededKeys.add(key);
       } catch (err) {
         added.failures.push(`${key}: ${err instanceof Error ? err.message : String(err)}`);
@@ -169,6 +175,7 @@ export function AddRepo() {
       console.warn('Some repository additions failed after navigation', added.failures);
     }
     if (added.repoIds.length > 0) {
+      if (mounted.current) setActivity(current => [...current, ...added.activity]);
       if (mounted.current) setPendingAddition(added);
       await refreshAddedRepos(added);
     } else if (mounted.current) {
@@ -188,8 +195,12 @@ export function AddRepo() {
     }
     setBusy(true);
     try {
-      const result = await addRepoApi(trimmed);
-      const added: AddedRepos = { repoIds: [result.repo.repoId], failures: [] };
+      const result = await addRepoApi(trimmed, includeCommits);
+      const added: AddedRepos = {
+        repoIds: [result.repo.repoId], failures: [],
+        activity: (result.commitSources ?? []).map(commit => ({ ...commit, repo: result.repo.name })),
+      };
+      if (mounted.current) setActivity(current => [...current, ...added.activity]);
       if (mounted.current) setPendingAddition(added);
       await refreshAddedRepos(added);
     } catch (err) {
@@ -204,6 +215,23 @@ export function AddRepo() {
     <div className="page page-narrow">
       <h1>Add a GitHub repo</h1>
 
+      {activity.length > 0 && (
+        <section aria-label="Recent activity used">
+          <h2>Recent activity used</h2>
+          <ul>
+            {activity.map((item, index) => (
+              <li key={`${item.repo}-${item.sha}-${index}`}>
+                {item.repo}: {item.sha.slice(0, 7)} — +{item.additions} / −{item.deletions} lines
+                {item.areas.length > 0 && `; ${item.areas.join(', ')}`}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {completed ? (
+        <button type="button" className="btn-primary" onClick={() => navigate('/')}>Continue to lessons</button>
+      ) : (
+      <>
       <div className="add-repo-tabs" role="group" aria-label="Add repository method">
         <button
           type="button"
@@ -407,6 +435,14 @@ export function AddRepo() {
             </button>
           </div>
         </form>
+      )}
+      <label>
+        <input type="checkbox" role="switch" checked={includeCommits} disabled={busy || pendingAddition !== null}
+          onChange={event => setIncludeCommits(event.target.checked)} />
+        {' '}Use recent commits in the starter lesson
+      </label>
+      <p className="muted small">Uses up to three recent commits. Only change counts and selected topic categories are sent; commit messages, filenames, and code are not sent.</p>
+      </>
       )}
     </div>
   );

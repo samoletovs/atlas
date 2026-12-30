@@ -131,6 +131,22 @@ function backend(options = {}) {
       exports, Error, Buffer, TextDecoder, URLSearchParams, process: { env: { NODE_ENV: 'production' } },
       fetch: async (url, init) => {
         requests.push({ url, headers: init.headers });
+        if (url.includes('/commits?')) {
+          if (options.commitsError) return { ok: false, status: 403 };
+          return { ok: true, json: async () => (options.commits ?? []).map(commit => ({
+            sha: commit.sha, commit: { message: commit.message, author: { date: '2026-01-01' } },
+          })) };
+        }
+        if (/\/commits\/[a-f0-9]{40}$/.test(url)) {
+          const commit = (options.commits ?? []).find(item => url.endsWith(item.sha));
+          if (!commit || commit.unavailable) return { ok: false, status: 404 };
+          const bytes = Buffer.from(JSON.stringify({ files: commit.files }));
+          let done = false;
+          return { ok: true, body: { getReader: () => ({
+            read: async () => done ? { done: true } : (done = true, { done: false, value: bytes }),
+            cancel: async () => {},
+          }) } };
+        }
         if (url.endsWith('/readme')) {
           if (options.readmeError) throw new Error('Network failure');
           if (options.readme === undefined) return { ok: false, status: 404 };
@@ -182,7 +198,7 @@ function backend(options = {}) {
     },
     error() {},
   };
-  const add = (login, url) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url }), ctx);
+  const add = (login, url, extra = {}) => load('functions/addRepo.ts').addRepo(request(login, undefined, { githubUrl: url, ...extra }), ctx);
   return { repos, shares, reads, lessons, writes, requests, modelRequests, stream, auth, request, ctx, add, load };
 }
 
@@ -269,7 +285,7 @@ test('adding a repository generates a cited starter from a bounded README using 
   assert.equal(api.lessons.length, 1);
   assert.equal(api.lessons[0].ownerId, 'reader');
   assert.equal(api.lessons[0].repoId, 'upstream__project');
-  assert.equal(api.requests.length, 2);
+  assert.equal(api.requests.length, 3);
   assert.equal(api.requests[1].url, 'https://api.github.com/repos/upstream/project/readme');
   assert.equal(api.requests[1].headers.Authorization, api.requests[0].headers.Authorization);
   assert.ok(api.stream.cancelled);
@@ -285,6 +301,53 @@ test('adding a repository generates a cited starter from a bounded README using 
     'https://example.com/reference',
     'https://github.com/upstream/project#readme',
   ]);
+});
+
+test('starter uses bounded, redacted summaries of recent commit diffs', async () => {
+  const commits = [
+    { sha: 'a'.repeat(40), message: 'do not reveal message', files: [
+      { filename: 'src/auth.ts', patch: '+ authentication secret synthetic-private-value', additions: 4, deletions: 1 },
+    ] },
+    { sha: 'b'.repeat(40), message: 'another private message', files: [
+      { filename: 'tests/cache.test.ts', patch: '+ cache test synthetic-private-value', additions: 3, deletions: 2 },
+    ] },
+  ];
+  const api = backend({ readme: 'A project overview', token: 'test-token', commits });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.equal(result.jsonBody.starterLesson.status, 'published');
+  const prompt = JSON.parse(api.modelRequests[0].messages[1].content);
+  assert.equal(prompt.recent_commits.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(prompt.recent_commits)), [
+    { sha: commits[0].sha, additions: 4, deletions: 1, areas: ['authentication'] },
+    { sha: commits[1].sha, additions: 3, deletions: 2, areas: ['tests', 'caching'] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(prompt.recent_commits), /synthetic-private-value|private message|src\/auth/);
+  assert.match(result.jsonBody.starterLesson.source_event.summary, /aaaaaaa, bbbbbbb/);
+  assert.ok(result.jsonBody.starterLesson.citations.includes(`https://github.com/upstream/project/commit/${commits[0].sha}`));
+  assert.equal(result.jsonBody.commitSources.length, 2);
+  assert.ok(api.requests.filter(request => request.url.includes('/commits')).every(request => request.headers.Authorization === api.requests[0].headers.Authorization));
+});
+
+test('commit-only generation works without a README and opt-out never fetches commits', async () => {
+  const commits = [{ sha: 'c'.repeat(40), files: [{ filename: 'api.ts', patch: '+ api', additions: 1, deletions: 0 }] }];
+  const api = backend({ commits });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.equal(result.jsonBody.starterLesson.status, 'published');
+  assert.match(result.jsonBody.starterLesson.source_event.summary, /ccccccc/);
+  assert.equal(JSON.parse(api.modelRequests[0].messages[1].content).recent_commits.length, 1);
+  const optedOut = backend({ commits });
+  const fallback = await optedOut.add('reader', 'https://github.com/upstream/project', { includeCommits: false });
+  assert.equal(fallback.jsonBody.starterLesson.status, 'queued');
+  assert.equal(optedOut.requests.some(request => request.url.includes('/commits')), false);
+});
+
+test('unavailable commit lists and diffs retain the README or queued fallback', async () => {
+  const api = backend({ readme: 'Project overview', commitsError: true });
+  const result = await api.add('reader', 'https://github.com/upstream/project');
+  assert.equal(result.jsonBody.starterLesson.status, 'published');
+  assert.equal(JSON.parse(api.modelRequests[0].messages[1].content).recent_commits, undefined);
+  const unavailable = backend({ commits: [{ sha: 'd'.repeat(40), unavailable: true }] });
+  assert.equal((await unavailable.add('reader', 'https://github.com/upstream/project')).jsonBody.starterLesson.status, 'queued');
 });
 
 for (const [label, options] of [

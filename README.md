@@ -10,8 +10,9 @@ the same topic again. Reading and saving are separate learner actions.
 
 ```mermaid
 flowchart TD
-    Connect["Connect a GitHub repository"] --> README{"README available?"}
-    README -->|Yes| Starter["Generate a cited starter lesson from bounded README text"]
+    Connect["Connect a GitHub repository; choose whether to use recent commits"] --> Sources["Fetch README and optional bounded commit summaries"]
+    Sources --> README{"README or commit summaries available?"}
+    README -->|Yes| Starter["Generate a cited starter lesson from available sources"]
     Starter -->|Success| Read
     README -->|No| Queue["Queue an empty overview"]
     Starter -->|Generation unavailable| Queue
@@ -25,11 +26,14 @@ flowchart TD
 ```
 
 Starter generation uses the same quota and budget checks as other lessons.
-If the README cannot be fetched or generation fails, connecting the repository
+Up to three recent commits contribute change counts and allowlisted topic
+categories derived from their diffs; commit messages, filenames and code are
+not sent to the model. The user can opt out and sees the commits used. If
+neither source is available or generation fails, connecting the repository
 still succeeds with a queued overview.
 
 Follow [repository onboarding](api/src/functions/addRepo.ts),
-[GitHub README retrieval](api/src/shared/github.ts),
+[GitHub README and commit retrieval](api/src/shared/github.ts),
 [lesson generation](api/src/functions/generateLesson.ts),
 [learner state updates](api/src/functions/updateLessonState.ts),
 [topic backlog](api/src/functions/getRecommendations.ts), and

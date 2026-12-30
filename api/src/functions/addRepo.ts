@@ -33,6 +33,8 @@ import {
   getGithubTokenFromRequest,
   fetchRepoMetadata,
   fetchReadme,
+  fetchCommitSources,
+  type CommitSource,
 } from '../shared/github.js';
 import { decryptSecret } from '../shared/crypto.js';
 import { AmbiguousRepoError, findRepoById } from '../shared/repos.js';
@@ -71,11 +73,14 @@ export async function addRepo(
   }
   const userId = principal.userDetails.toLowerCase();
 
-  let body: { githubUrl?: string };
+  let body: { githubUrl?: string; includeCommits?: boolean };
   try {
-    body = (await req.json()) as { githubUrl?: string };
+    body = (await req.json()) as { githubUrl?: string; includeCommits?: boolean };
   } catch {
     return { status: 400, jsonBody: { error: 'Invalid JSON body' } };
+  }
+  if (body.includeCommits !== undefined && typeof body.includeCommits !== 'boolean') {
+    return { status: 400, jsonBody: { error: 'includeCommits must be a boolean' } };
   }
   const githubUrl = (body.githubUrl ?? '').trim();
   if (!githubUrl) {
@@ -202,21 +207,25 @@ export async function addRepo(
   ctx.log(`addRepo: created ${repoId} owned by ${userId}`);
 
   let starterLesson: LessonV2 | null = null;
+  let commitSources: CommitSource[] = [];
   let generationStarted = false;
   const slug = slugify(meta.name) || 'overview';
   const starterId = `lesson-en-${slug}-overview-${Date.now().toString(36)}`;
   try {
     const readme = await fetchReadme(ghOwner, ghRepo, ghToken, MAX_DOCUMENT_BYTES);
-    if (readme?.trim()) {
+    if (body.includeCommits !== false) {
+      commitSources = await fetchCommitSources(ghOwner, ghRepo, meta.defaultBranch, ghToken);
+    }
+    if (readme?.trim() || commitSources.length) {
       let sourceContext = '';
       let bytes = 0;
-      for (const char of readme) {
+      for (const char of readme ?? '') {
         const charBytes = Buffer.byteLength(char, 'utf8');
         if (bytes + charBytes > MAX_DOCUMENT_BYTES) break;
         sourceContext += char;
         bytes += charBytes;
       }
-      if (sourceContext.trim()) {
+      if (sourceContext.trim() || commitSources.length) {
         generationStarted = true;
         const result = await generateLessonForRepo(
           { principal, userId, repoId, ownerLogin: userId, role: 'owner', repo: newRepo },
@@ -225,13 +234,16 @@ export async function addRepo(
             topic: 'overview',
             depth: 'intro',
             language: 'en',
-            source_type: 'document',
-            source_name: 'README.md',
-            source_context: sourceContext,
+            ...(sourceContext.trim() ? {
+              source_type: 'document',
+              source_name: 'README.md',
+              source_context: sourceContext,
+            } : {}),
           }) },
           ctx,
-          `https://github.com/${ghOwner}/${ghRepo}#readme`,
+          `https://github.com/${ghOwner}/${ghRepo}${sourceContext.trim() ? '#readme' : ''}`,
           starterId,
+          commitSources,
         );
         if (result.status === 201 && result.jsonBody) {
           starterLesson = result.jsonBody as LessonV2;
@@ -250,7 +262,7 @@ export async function addRepo(
   }
 
   if (starterLesson) {
-    return { status: 201, jsonBody: { repo: createdRepo, starterLesson } };
+    return { status: 201, jsonBody: { repo: createdRepo, starterLesson, commitSources } };
   }
 
   // Keep the queued overview if the README or generation is unavailable.

@@ -40,6 +40,80 @@ export interface GithubCommit {
   date: string;
 }
 
+export interface CommitSource {
+  sha: string;
+  additions: number;
+  deletions: number;
+  areas: string[];
+}
+
+const COMMIT_AREAS: [string, RegExp][] = [
+  ['tests', /\b(?:test|tests|spec)\b/i],
+  ['documentation', /\b(?:readme|docs|documentation)\b/i],
+  ['configuration', /\b(?:config|configuration|settings)\b/i],
+  ['authentication', /\b(?:auth|authentication|oauth)\b/i],
+  ['API', /\b(?:api|endpoint|http)\b/i],
+  ['storage', /\b(?:storage|database|cosmos)\b/i],
+  ['caching', /\b(?:cache|caching)\b/i],
+  ['queues', /\b(?:queue|queues)\b/i],
+];
+
+/** Return only allowlisted change categories and counts, never commit text or patches. */
+export async function fetchCommitSources(
+  owner: string,
+  repo: string,
+  branch: string,
+  token?: string | null,
+): Promise<CommitSource[]> {
+  try {
+    const commits = (await fetchRecentCommits(owner, repo, branch, token, 3))
+      .filter(c => /^[a-f0-9]{40}$/i.test(c.sha)).slice(0, 3);
+    const sources: CommitSource[] = [];
+    for (const commit of commits) {
+      try {
+        const res = await fetch(`${GH}/repos/${owner}/${repo}/commits/${commit.sha}`, {
+          headers: buildHeaders(token),
+        });
+        if (!res.ok || !res.body) continue;
+        const reader = res.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 256_000) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(value);
+        }
+        if (size > 256_000) continue;
+        const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          files?: { filename?: unknown; patch?: unknown; additions?: unknown; deletions?: unknown }[];
+        };
+        if (!Array.isArray(data.files)) continue;
+        let additions = 0;
+        let deletions = 0;
+        const areas = new Set<string>();
+        for (const file of data.files.slice(0, 30)) {
+          if (!file || typeof file !== 'object') continue;
+          const text = `${typeof file.filename === 'string' ? file.filename : ''}\n${typeof file.patch === 'string' ? file.patch : ''}`.slice(0, 16_000);
+          for (const [label, pattern] of COMMIT_AREAS) if (pattern.test(text)) areas.add(label);
+          if (typeof file.additions === 'number' && Number.isSafeInteger(file.additions) && file.additions >= 0) additions += Math.min(file.additions, 100_000);
+          if (typeof file.deletions === 'number' && Number.isSafeInteger(file.deletions) && file.deletions >= 0) deletions += Math.min(file.deletions, 100_000);
+        }
+        sources.push({ sha: commit.sha.toLowerCase(), additions, deletions, areas: [...areas] });
+      } catch {
+        // A missing or unreadable diff does not block repository onboarding.
+      }
+    }
+    return sources;
+  } catch {
+    return [];
+  }
+}
+
 export interface GithubTreeEntry {
   path: string;
   type: 'blob' | 'tree' | 'commit';
