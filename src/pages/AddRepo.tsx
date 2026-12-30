@@ -216,8 +216,8 @@ export function AddRepo() {
       <h1>Add a GitHub repo</h1>
 
       {activity.length > 0 && (
-        <section aria-label="Recent activity used">
-          <h2>Recent activity used</h2>
+        <section aria-label="Recent activity fetched">
+          <h2>Recent activity fetched</h2>
           <ul>
             {activity.map((item, index) => (
               <li key={`${item.repo}-${item.sha}-${index}`}>

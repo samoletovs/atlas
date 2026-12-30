@@ -367,6 +367,7 @@ test('commit-only generation works without a README and opt-out never fetches co
   const optedOut = backend({ commits });
   const fallback = await optedOut.add('reader', 'https://github.com/upstream/project', { includeCommits: false });
   assert.equal(fallback.jsonBody.starterLesson.status, 'queued');
+  assert.deepEqual(Array.from(fallback.jsonBody.commitSources), []);
   assert.equal(optedOut.requests.some(request => request.url.includes('/commits')), false);
 });
 
@@ -376,8 +377,27 @@ test('unavailable commit lists and diffs retain the README or queued fallback', 
   assert.equal(result.jsonBody.starterLesson.status, 'published');
   assert.equal(JSON.parse(api.modelRequests[0].messages[1].content).recent_commits, undefined);
   const unavailable = backend({ commits: [{ sha: 'd'.repeat(40), unavailable: true }] });
-  assert.equal((await unavailable.add('reader', 'https://github.com/upstream/project')).jsonBody.starterLesson.status, 'queued');
+  const fallback = await unavailable.add('reader', 'https://github.com/upstream/project');
+  assert.equal(fallback.jsonBody.starterLesson.status, 'queued');
+  assert.deepEqual(Array.from(fallback.jsonBody.commitSources), []);
 });
+
+for (const [label, options] of [
+  ['model failure without a README', { modelError: true }],
+  ['model failure with a README', { modelError: true, readme: 'Project overview' }],
+  ['quota exceeded', { quotaExceeded: true, readme: 'Project overview' }],
+]) {
+  test(`queued fallback retains fetched commit summaries after ${label}`, async () => {
+    const commits = [{ sha: 'f'.repeat(40), files: [{ filename: 'api.ts', additions: 3, deletions: 1 }] }];
+    const api = backend({ ...options, commits });
+    const result = await api.add('reader', 'https://github.com/upstream/project');
+    assert.equal(result.status, 201);
+    assert.equal(result.jsonBody.starterLesson.status, 'queued');
+    assert.deepEqual(JSON.parse(JSON.stringify(result.jsonBody.commitSources)), [
+      { sha: commits[0].sha, additions: 3, deletions: 1, areas: ['API'] },
+    ]);
+  });
+}
 
 test('commit summaries use whole-commit counts and bound the number and size of diffs', async () => {
   const commits = ['a', 'b', 'c', 'd'].map(char => ({

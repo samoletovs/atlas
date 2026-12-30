@@ -29,7 +29,7 @@ Starter generation uses the same quota and budget checks as other lessons.
 Up to three recent commits contribute change counts and allowlisted topic
 categories derived from the paths of the first 30 files in each commit; commit
 messages, filenames and code are not sent to the model. The user can opt out
-and sees the commits used. If neither source is available or generation fails,
+and sees the commits fetched. If neither source is available or generation fails,
 connecting the repository still succeeds with a queued overview.
 
 Follow [repository onboarding](api/src/functions/addRepo.ts),

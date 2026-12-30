@@ -297,7 +297,7 @@ export async function addRepo(
 
   return {
     status: 201,
-    jsonBody: { repo: createdRepo, starterLesson },
+    jsonBody: { repo: createdRepo, starterLesson, commitSources },
   };
 }
 

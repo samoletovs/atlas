@@ -402,7 +402,7 @@ test('empty account context stays in onboarding and can open repository setup', 
 });
 
 for (const includeCommits of [true, false]) {
-  test(`repository onboarding ${includeCommits ? 'shows used commits' : 'opts out of commits'}`, async ({ page }) => {
+  test(`repository onboarding ${includeCommits ? 'shows fetched commits with a queued starter' : 'opts out of commits'}`, async ({ page }) => {
     let added = false;
     let sent: { includeCommits?: boolean } | undefined;
     await mock(page, async (route, url) => {
@@ -410,7 +410,7 @@ for (const includeCommits of [true, false]) {
         sent = route.request().postDataJSON() as { includeCommits?: boolean };
         added = true;
         await json(route, {
-          repo: newRepo, starterLesson: null,
+          repo: newRepo, starterLesson: { status: 'queued' },
           commitSources: includeCommits ? [{ sha: 'a'.repeat(40), additions: 3, deletions: 1, areas: ['API'] }] : [],
         }, 201);
         return true;
@@ -428,8 +428,8 @@ for (const includeCommits of [true, false]) {
     await page.getByRole('checkbox', { name: /reader\/newrepo/ }).check();
     await page.getByRole('button', { name: 'Add 1 repo', exact: true }).click();
     if (includeCommits) {
-      await expect(page.getByRole('region', { name: 'Recent activity used' })).toContainText('aaaaaaa');
-      await expect(page.getByRole('region', { name: 'Recent activity used' })).toContainText('API');
+      await expect(page.getByRole('region', { name: 'Recent activity fetched' })).toContainText('aaaaaaa');
+      await expect(page.getByRole('region', { name: 'Recent activity fetched' })).toContainText('API');
       await page.getByRole('button', { name: 'Continue to lessons' }).click();
     }
     await expect(page).toHaveURL(`${baseURL}/`);
