@@ -91,7 +91,7 @@ export async function fetchCommitSources(
         if (size > 256_000) continue;
         const data = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
           stats?: { additions?: unknown; deletions?: unknown };
-          files?: { filename?: unknown; patch?: unknown }[];
+          files?: { filename?: unknown }[];
         };
         const { additions, deletions } = data.stats ?? {};
         if (!Array.isArray(data.files)
@@ -99,9 +99,9 @@ export async function fetchCommitSources(
           || typeof deletions !== 'number' || !Number.isSafeInteger(deletions) || deletions < 0 || deletions > 10_000_000) continue;
         const areas = new Set<string>();
         for (const file of data.files.slice(0, 30)) {
-          if (!file || typeof file !== 'object') continue;
-          const text = `${typeof file.filename === 'string' ? file.filename : ''}\n${typeof file.patch === 'string' ? file.patch : ''}`.slice(0, 16_000);
-          for (const [label, pattern] of COMMIT_AREAS) if (pattern.test(text)) areas.add(label);
+          if (!file || typeof file.filename !== 'string') continue;
+          const path = file.filename.slice(0, 16_000);
+          for (const [label, pattern] of COMMIT_AREAS) if (pattern.test(path)) areas.add(label);
         }
         sources.push({ sha: commit.sha.toLowerCase(), additions, deletions, areas: [...areas] });
       } catch {
