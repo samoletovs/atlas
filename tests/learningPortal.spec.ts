@@ -275,6 +275,33 @@ test.describe('Clearway local learning portal', () => {
     }
   });
 
+  test('preserves a same-card review added by another tab during an in-flight sync', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const lesson = portal.lessons().review;
+    await portal.goto();
+    const other = await page.context().newPage();
+    await other.goto(LOCAL_BASE_URL);
+    await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    const held = portal.holdNextPost(`/api/lessons/${lesson.id}/state`);
+    try {
+      await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+      await held.entered;
+      await other.evaluate(async ({ userId, repoId, lesson }) => {
+        const path = '/src/lib/spacedReview.ts';
+        const { markReviewDone } = await import(path);
+        markReviewDone(userId, repoId, lesson);
+      }, { userId: portal.me.userId, repoId: REPOS[0].repoId, lesson });
+      await held.release();
+      await expect.poll(() => portal.lessons().review.review?.step).toBe(2);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+      )).toBe(0);
+    } finally {
+      await held.release();
+      await other.close();
+    }
+  });
+
   test('advances the known review timestamp if the device clock is behind', async ({ page, portal }) => {
     await portal.goto();
     const result = await page.evaluate(async ({ lesson, repoId, userId }) => {
@@ -319,8 +346,11 @@ test.describe('Clearway local learning portal', () => {
       dueAt: new Date(now + 7 * 86400000).toISOString(),
     };
     await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
-    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
     expect(portal.lessons().review.review?.step).toBe(2);
+    expect(await page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+    )).toBe(1);
   });
 
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {

@@ -25,6 +25,7 @@ function clampStep(step: number): number {
 
 interface PendingReview {
   key: string;
+  raw: string;
   lessonId: string;
   review: ReviewState;
 }
@@ -42,7 +43,7 @@ function readPending(userId: string, repoId: string): PendingReview[] {
       if (typeof value.lessonId === 'string' && value.review
         && Number.isInteger(value.review.step) && value.review.step >= 0 && value.review.step <= 3
         && parseIso(value.review.dueAt) !== null && parseIso(value.review.updatedAt) !== null) {
-        pending.push({ key, lessonId: value.lessonId, review: value.review });
+        pending.push({ key, raw, lessonId: value.lessonId, review: value.review });
       }
     } catch {
       continue;
@@ -108,15 +109,26 @@ export async function syncReviews(userId: string, repoId: string): Promise<{ les
   const pending = readPending(userId, repoId);
   const updated: Lesson[] = [];
   let superseded = false;
-  for (const { lessonId, review } of pending) {
+  let unconfirmed = false;
+  for (const { key, raw, lessonId, review } of pending) {
     const lesson = await updateLessonState(lessonId, 'set_review', repoId, { review });
     updated.push(lesson);
-    if (lesson.review && (lesson.review.step > review.step
-      || Date.parse(lesson.review.updatedAt) > Date.parse(review.updatedAt))) superseded = true;
+    const saved = lesson.review;
+    const savedAt = parseIso(saved?.updatedAt);
+    const savedDue = parseIso(saved?.dueAt);
+    const submittedAt = parseIso(review.updatedAt);
+    const acknowledged = lesson.id === lessonId && saved && Number.isInteger(saved.step)
+      && saved.step >= review.step && saved.step <= 3 && savedAt !== null && submittedAt !== null
+      && savedDue !== null && savedDue > savedAt && savedAt >= submittedAt
+      && (savedAt > submittedAt || saved.step > review.step || saved.dueAt === review.dueAt);
+    if (!acknowledged) {
+      unconfirmed = true;
+      continue;
+    }
+    if (savedAt > submittedAt || saved.step > review.step) superseded = true;
+    if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
   }
-  for (const { key } of pending) {
-    localStorage.removeItem(key);
-  }
+  if (unconfirmed) throw new Error('Review update was not confirmed');
   return { lessons: updated, superseded };
 }
 
