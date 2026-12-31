@@ -204,6 +204,49 @@ test.describe('Clearway local learning portal', () => {
     await expect(main(page).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
   });
 
+  test('keeps offline reviews from separate tabs without overwriting either', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const data = portal.lessons();
+    const second = { ...data.review, id: 'second-review', title: 'Second review' };
+    data.all.push(second);
+    await portal.goto();
+    const other = await page.context().newPage();
+    try {
+      await other.goto(LOCAL_BASE_URL);
+      await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+      await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+      await main(page).locator('article').filter({ hasText: data.review.title }).getByRole('button', { name: 'Mark reviewed' }).click();
+      await main(other).locator('article').filter({ hasText: second.title }).getByRole('button', { name: 'Mark reviewed' }).click();
+      await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+      await expect(main(other).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+      expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length)).toBe(2);
+      await page.unroute('**/api/lessons/*/state?*');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+      expect(data.review.review?.step).toBe(1);
+      expect(second.review?.step).toBe(1);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test('does not sync another account’s pending review', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+    await page.unroute('**/api/lessons/*/state?*');
+    portal.me.userId = 'other-reader';
+    await page.reload();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(0);
+    portal.me.userId = 'example-reader';
+    await page.reload();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(1);
+  });
+
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {
     const { recommended, all } = portal.lessons();
     portal.failures.add('recommended');

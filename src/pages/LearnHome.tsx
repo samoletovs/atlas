@@ -61,10 +61,10 @@ function useLessonSource<T extends Lesson>(load: () => Promise<T[]>): LessonSour
       setState((current) => ({ ...current, loading: true }));
       setAttempt((current) => current + 1);
     },
-    replace: (items) => setState((current) => ({
-      ...current,
-      items: current.items.map((item) => items.find((replacement) => replacement.id === item.id) ?? item),
-    })),
+    replace: (items) => setState((current) => {
+      const byId = new Map(items.map((item) => [item.id, item]));
+      return { ...current, items: current.items.map((item) => byId.get(item.id) ?? item) };
+    }),
   };
 }
 
