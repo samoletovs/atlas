@@ -155,6 +155,7 @@ function LearnHomeContent({
   const [reviewNotice, setReviewNotice] = useState('');
   const [reviewBusy, setReviewBusy] = useState(false);
   const syncingReviews = useRef(false);
+  const reviewSyncAgain = useRef(false);
   const [generation, setGeneration] = useState<Record<string, { busy: boolean; error: string | null }>>({});
   const active = useRef(true);
   const currentRole = useRef(role);
@@ -243,17 +244,23 @@ function LearnHomeContent({
   }
 
   const syncReviewQueue = useCallback(async () => {
-    if (syncingReviews.current) return;
+    if (syncingReviews.current) {
+      reviewSyncAgain.current = true;
+      return;
+    }
     syncingReviews.current = true;
     setReviewBusy(true);
     try {
-      const updated = await syncReviews(userId, repoId);
-      if (active.current && updated.length) {
-        read.replace(updated);
-        setReviewNotice('Review synced to your account.');
-        setReviewError(null);
-        setReviewVersion((current) => current + 1);
-      }
+      do {
+        reviewSyncAgain.current = false;
+        const updated = await syncReviews(userId, repoId);
+        if (active.current && updated.length) {
+          read.replace(updated);
+          setReviewNotice('Review synced to your account.');
+          setReviewError(null);
+          setReviewVersion((current) => current + 1);
+        }
+      } while (reviewSyncAgain.current && active.current);
     } catch {
       if (active.current) setReviewNotice('Review saved on this device. Sync failed; retry by reconnecting or reloading.');
     } finally {
@@ -266,8 +273,17 @@ function LearnHomeContent({
 
   useEffect(() => {
     if (!read.loading && !read.error) void syncReviewQueue();
+    const onStorage = (event: StorageEvent) => {
+      if (event.key?.startsWith('atlas-spaced-review-pending:') && event.newValue) {
+        void syncReviewQueue();
+      }
+    };
     window.addEventListener('online', syncReviewQueue);
-    return () => window.removeEventListener('online', syncReviewQueue);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('online', syncReviewQueue);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [syncReviewQueue, read.loading, read.error]);
 
   function completeReview(lesson: Lesson) {
