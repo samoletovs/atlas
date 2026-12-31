@@ -241,14 +241,14 @@ export class PortalBackend {
     return data;
   }
 
-  async install(): Promise<void> {
+  async install(page: Page = this.page): Promise<void> {
     await this.seedStorage({
       'atlas-repo': REPOS[0].repoId,
       'atlas-lang': this.options.lessonLanguage,
       'atlas-theme': this.options.appearance,
-    });
+    }, page);
     // Context routing remains active while pages close and pending effects settle.
-    await this.page.context().route('**/*', async (route) => {
+    await page.context().route('**/*', async (route) => {
       const url = new URL(route.request().url());
       if (url.origin !== localOrigin.origin) {
         this.unexpectedRequests.push(`External request blocked: ${url.href}`);
@@ -286,8 +286,8 @@ export class PortalBackend {
     });
   }
 
-  async seedStorage(values: Record<string, string>): Promise<void> {
-    await this.page.addInitScript((entries) => {
+  async seedStorage(values: Record<string, string>, page: Page = this.page): Promise<void> {
+    await page.addInitScript((entries) => {
       for (const [key, value] of Object.entries(entries)) {
         if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
       }
@@ -297,11 +297,7 @@ export class PortalBackend {
   async reviewOnly(): Promise<void> {
     const data = this.lessons();
     data.all = [data.review];
-    // Matches src/lib/spacedReview.ts: repo-scoped map, not a list or a per-user key.
-    const state: Record<string, ReviewState> = {
-      [data.review.id]: { step: 0, dueAt: '2000-01-01T00:00:00.000Z', updatedAt: '2000-01-01T00:00:00.000Z' },
-    };
-    await this.seedStorage({ [`atlas-spaced-review:${REPOS[0].repoId}`]: JSON.stringify(state) });
+    data.review.review = { step: 0, dueAt: '2000-01-02T00:00:00.000Z', updatedAt: '2000-01-01T00:00:00.000Z' };
   }
 
   async goto(path = '/'): Promise<void> {
@@ -553,7 +549,7 @@ export class PortalBackend {
   private async updateState(route: Route, lesson: Lesson, body: Record<string, unknown>): Promise<void> {
     const action = body.action;
     const actions: readonly LessonStateAction[] = [
-      'mark_read', 'save', 'unsave', 'feedback_up', 'feedback_down', 'feedback_clear', 'set_rating', 'set_comment',
+      'mark_read', 'save', 'unsave', 'feedback_up', 'feedback_down', 'feedback_clear', 'set_rating', 'set_comment', 'set_review',
     ];
     if (!actions.some((allowed) => allowed === action)) {
       await this.unexpected(route, 'Unknown lesson state action');
@@ -569,6 +565,16 @@ export class PortalBackend {
       case 'feedback_up': lesson.feedback = 'up'; break;
       case 'feedback_down': lesson.feedback = 'down'; break;
       case 'feedback_clear': lesson.feedback = null; break;
+      case 'set_review':
+        if (!isRecord(body.review) || typeof body.review.step !== 'number'
+          || typeof body.review.dueAt !== 'string' || typeof body.review.updatedAt !== 'string') {
+          await this.unexpected(route, 'Invalid review');
+          return;
+        }
+        if (!lesson.review || Date.parse(body.review.updatedAt) > Date.parse(lesson.review.updatedAt)) {
+          lesson.review = { step: body.review.step, dueAt: body.review.dueAt, updatedAt: body.review.updatedAt };
+        }
+        break;
       case 'set_rating':
         if (body.rating !== null && (typeof body.rating !== 'number'
           || !Number.isInteger(body.rating) || body.rating < 1 || body.rating > 5)) {

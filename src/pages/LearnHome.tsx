@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useLang, useRepo } from '../App';
+import { useLang, useMe, useRepo } from '../App';
 import { LessonSourceForm } from '../components/LessonSourceForm';
 import { LessonMeta } from '../components/LessonMeta';
 import {
@@ -14,7 +14,7 @@ import {
 import { isRecentlyRead } from '../lib/recentlyRead';
 import { useLessonProgressVersion } from '../lib/lessonProgress';
 import { useGenerationQuota } from '../lib/useGenerationQuota';
-import { listDueReviewCards, markReviewDone, reviewStepLabel } from '../lib/spacedReview';
+import { listDueReviewCards, markReviewDone, reviewStepLabel, syncReviews } from '../lib/spacedReview';
 import './LearnHome.css';
 
 interface LessonSource<T extends Lesson> {
@@ -22,6 +22,7 @@ interface LessonSource<T extends Lesson> {
   loading: boolean;
   error: string | null;
   retry: () => void;
+  replace: (items: T[]) => void;
 }
 
 type ReadyLesson = Lesson & Partial<Pick<LearningPathLesson, 'recommendation_reason'>>;
@@ -60,6 +61,10 @@ function useLessonSource<T extends Lesson>(load: () => Promise<T[]>): LessonSour
       setState((current) => ({ ...current, loading: true }));
       setAttempt((current) => current + 1);
     },
+    replace: (items) => setState((current) => ({
+      ...current,
+      items: current.items.map((item) => items.find((replacement) => replacement.id === item.id) ?? item),
+    })),
   };
 }
 
@@ -94,6 +99,7 @@ function SourceWarning({
 export function LearnHome() {
   const { lang } = useLang();
   const { repoId, role } = useRepo();
+  const { userId } = useMe();
   const location = useLocation();
   const navigationState: unknown = location.state;
   const justRead = navigationState && typeof navigationState === 'object'
@@ -104,7 +110,8 @@ export function LearnHome() {
   // Remount before paint so a new repository or language never shows the old feed.
   return (
     <LearnHomeContent
-      key={JSON.stringify([repoId, lang, role, justRead])}
+      key={JSON.stringify([userId, repoId, lang, role, justRead])}
+      userId={userId}
       repoId={repoId}
       lang={lang}
       role={role}
@@ -114,11 +121,13 @@ export function LearnHome() {
 }
 
 function LearnHomeContent({
+  userId,
   repoId,
   lang,
   role,
   justRead,
 }: {
+  userId: string;
   repoId: string;
   lang: 'en' | 'ru';
   role: AtlasRole | null;
@@ -144,6 +153,8 @@ function LearnHomeContent({
   const [reviewVersion, setReviewVersion] = useState(0);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewNotice, setReviewNotice] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const syncingReviews = useRef(false);
   const [generation, setGeneration] = useState<Record<string, { busy: boolean; error: string | null }>>({});
   const active = useRef(true);
   const currentRole = useRef(role);
@@ -185,11 +196,11 @@ function LearnHomeContent({
   ).values()];
   const reviews = useMemo(() => {
     try {
-      return { cards: listDueReviewCards(repoId, readLessons), error: null };
+      return { cards: listDueReviewCards(userId, repoId, readLessons), error: null };
     } catch (error: unknown) {
       return { cards: [], error: errorMessage(error) };
     }
-  }, [repoId, readLessons, reviewVersion]);
+  }, [userId, repoId, readLessons, reviewVersion]);
   const readyLoading = recommendations.loading || published.loading;
   const readyIncomplete = Boolean(recommendations.error || published.error);
   const readyUnavailable = Boolean(recommendations.error && published.error);
@@ -231,12 +242,41 @@ function LearnHomeContent({
     }
   }
 
-  function completeReview(lessonId: string) {
+  const syncReviewQueue = useCallback(async () => {
+    if (syncingReviews.current) return;
+    syncingReviews.current = true;
+    setReviewBusy(true);
     try {
-      markReviewDone(repoId, lessonId);
+      const updated = await syncReviews(userId, repoId);
+      if (active.current && updated.length) {
+        read.replace(updated);
+        setReviewNotice('Review synced to your account.');
+        setReviewError(null);
+        setReviewVersion((current) => current + 1);
+      }
+    } catch {
+      if (active.current) setReviewNotice('Review saved on this device. Sync failed; retry by reconnecting or reloading.');
+    } finally {
+      syncingReviews.current = false;
+      if (active.current) setReviewBusy(false);
+    }
+  // The source's replace function only updates this mounted source.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, repoId]);
+
+  useEffect(() => {
+    if (!read.loading && !read.error) void syncReviewQueue();
+    window.addEventListener('online', syncReviewQueue);
+    return () => window.removeEventListener('online', syncReviewQueue);
+  }, [syncReviewQueue, read.loading, read.error]);
+
+  function completeReview(lesson: Lesson) {
+    try {
+      markReviewDone(userId, repoId, lesson);
       setReviewError(null);
-      setReviewNotice('Review recorded in this browser.');
+      setReviewNotice('Review saved on this device. Syncing...');
       setReviewVersion((current) => current + 1);
+      void syncReviewQueue();
     } catch (error: unknown) {
       setReviewError(errorMessage(error));
       setReviewNotice('');
@@ -353,7 +393,7 @@ function LearnHomeContent({
         <section className="learn-section learn-review" aria-labelledby="learn-review-title">
           <div className="learn-section-heading">
             <h2 id="learn-review-title">Review a lesson</h2>
-            <p>Reminders are local to this browser, not synced across devices.</p>
+            <p>Reminders sync with your account when connected.</p>
           </div>
           {reviews.error && (
             <div className="learn-notice" role="alert">
@@ -387,7 +427,8 @@ function LearnHomeContent({
                     <button
                       type="button"
                       className="learn-button"
-                      onClick={() => completeReview(card.lesson.id)}
+                      disabled={reviewBusy}
+                      onClick={() => completeReview(card.lesson)}
                     >
                       Mark reviewed
                     </button>

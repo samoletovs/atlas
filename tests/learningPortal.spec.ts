@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { RECOMMENDATIONS_PATH } from '../src/lib/apiRoutes';
-import { test, expect, LOCAL_BASE_URL, REPOS, type ReviewState } from './fixtures/learningPortal';
+import { test, expect, LOCAL_BASE_URL, REPOS } from './fixtures/learningPortal';
 
 // Deliberately independent of ATLAS_BASE_URL, which belongs to the production auth smoke suite.
 test.use({ baseURL: LOCAL_BASE_URL, serviceWorkers: 'block' });
@@ -151,7 +151,7 @@ test.describe('Clearway local learning portal', () => {
     }
   });
 
-  test('keeps a due local review actionable when there are no new or queued lessons', async ({ page, portal }) => {
+  test('persists a completed review across devices and after clearing browser storage', async ({ page, portal, browser }) => {
     const { review } = portal.lessons();
     await portal.reviewOnly();
     await portal.goto();
@@ -161,14 +161,23 @@ test.describe('Clearway local learning portal', () => {
     const before = Date.now();
     await main(page).getByRole('button', { name: 'Mark reviewed', exact: true }).click();
     await expect(main(page).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
-    const stored = await page.evaluate(({ repoId, id }) => {
-      const state = JSON.parse(localStorage.getItem(`atlas-spaced-review:${repoId}`) ?? '{}') as Record<string, ReviewState>;
-      return state[id];
-    }, { repoId: REPOS[0].repoId, id: review.id });
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    const stored = portal.lessons().review.review!;
     expect(stored.step).toBe(1);
     expect(Date.parse(stored.updatedAt)).toBeGreaterThanOrEqual(before);
     expect(Date.parse(stored.dueAt)).toBeGreaterThanOrEqual(before + 72 * 60 * 60 * 1000);
     expect(Date.parse(stored.dueAt)).toBeLessThanOrEqual(Date.now() + 72 * 60 * 60 * 1000);
+    const secondContext = await browser.newContext();
+    try {
+      const secondPage = await secondContext.newPage();
+      await portal.install(secondPage);
+      await secondPage.goto(LOCAL_BASE_URL);
+      await expect(main(secondPage).getByRole('heading', { level: 1 })).toHaveText('No ready lessons right now');
+      await expect(main(secondPage).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
+    } finally {
+      await secondContext.close();
+    }
+    await page.evaluate(() => localStorage.clear());
     await page.reload();
     await expect(navigation(page)).toBeVisible();
     await expect(main(page).getByRole('heading', { level: 1 })).toHaveText('No ready lessons right now');
@@ -177,6 +186,22 @@ test.describe('Clearway local learning portal', () => {
     await main(page).getByRole('link', { name: 'Explore Topics', exact: true }).click();
     await expect(page).toHaveURL(new URL('/atlas', LOCAL_BASE_URL).href);
     await expect(main(page).getByRole('heading', { level: 1 })).toHaveText('Topics');
+  });
+
+  test('retries an offline review after reconnecting', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    await main(page).getByRole('button', { name: 'Mark reviewed', exact: true }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(0);
+    await page.unroute('**/api/lessons/*/state?*');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(1);
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
   });
 
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {

@@ -29,9 +29,11 @@ interface StateBody {
     | 'feedback_down'
     | 'feedback_clear'
     | 'set_rating'
-    | 'set_comment';
+    | 'set_comment'
+    | 'set_review';
   rating?: number | null;
   comment?: string | null;
+  review?: LessonProgress['review'];
 }
 
 export async function updateLessonState(
@@ -61,18 +63,18 @@ export async function updateLessonState(
     return { status: 404, jsonBody: { error: 'Not found' } };
   }
 
-  // Read existing progress (if any) so we can update fields atomically.
   const progress = lessonProgressContainer();
   const progressId = `${userId}_${id}`;
-  let existing: LessonProgress | undefined;
-  try {
-    const { resource } = await progress.item(progressId, userId).read<LessonProgress>();
-    existing = resource ?? undefined;
-  } catch (e: unknown) {
-    if (e instanceof Error && (e as { code?: number }).code !== 404) throw e;
-  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    let existing: (LessonProgress & { _etag?: string }) | undefined;
+    try {
+      const { resource } = await progress.item(progressId, userId).read<LessonProgress & { _etag?: string }>();
+      existing = resource ?? undefined;
+    } catch (e: unknown) {
+      if ((e as { code?: number })?.code !== 404) throw e;
+    }
 
-  const next: LessonProgress = existing ?? {
+    const next: LessonProgress = existing ?? {
     id: progressId,
     userId,
     repoId,
@@ -123,11 +125,35 @@ export async function updateLessonState(
     }
     next.feedbackComment = comment.length > 0 ? comment : null;
     next.feedbackAt = new Date().toISOString();
+  } else if (body.action === 'set_review') {
+    const review = body.review;
+    if (!review || !Number.isInteger(review.step) || review.step < 0 || review.step > 3
+      || typeof review.dueAt !== 'string' || typeof review.updatedAt !== 'string'
+      || !Number.isFinite(Date.parse(review.dueAt)) || !Number.isFinite(Date.parse(review.updatedAt))
+      || Date.parse(review.dueAt) <= Date.parse(review.updatedAt)) {
+      return { status: 400, jsonBody: { error: 'Invalid review state' } };
+    }
+    if (!next.review || Date.parse(review.updatedAt) > Date.parse(next.review.updatedAt)) {
+      next.review = review;
+    }
   } else {
     return { status: 400, jsonBody: { error: `Unknown action ${body.action}` } };
   }
 
-  await progress.items.upsert(next);
+  try {
+    if (existing) {
+      if (!existing._etag) throw new Error('Missing progress ETag');
+      await progress.item(progressId, userId).replace(next, {
+        accessCondition: { type: 'IfMatch', condition: existing._etag },
+      });
+    } else {
+      await progress.items.create(next);
+    }
+  } catch (e: unknown) {
+    const code = (e as { code?: number })?.code;
+    if ((code === 409 || code === 412) && attempt < 4) continue;
+    throw e;
+  }
   ctx.log(`updateLessonState: ${id} -> ${body.action} (user=${userId}, repo=${repoId})`);
 
   // Return the hydrated lesson so the client can update state in-place.
@@ -142,8 +168,11 @@ export async function updateLessonState(
       rating: next.rating ?? null,
       feedback_comment: next.feedbackComment ?? null,
       feedback_at: next.feedbackAt ?? null,
+      review: next.review ?? null,
     },
   };
+  }
+  throw new Error('Could not update lesson progress');
 }
 
 app.http('updateLessonState', {

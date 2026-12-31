@@ -99,6 +99,13 @@ export interface Lesson {
   feedback_comment?: string | null;
   /** ISO timestamp of the last rating/comment change. */
   feedback_at?: string | null;
+  review?: ReviewState | null;
+}
+
+export interface ReviewState {
+  step: number;
+  dueAt: string;
+  updatedAt: string;
 }
 
 /** A lesson enriched with adaptive-recommendation metadata. */
@@ -171,7 +178,8 @@ export type LessonStateAction =
   | 'feedback_down'
   | 'feedback_clear'
   | 'set_rating'
-  | 'set_comment';
+  | 'set_comment'
+  | 'set_review';
 
 /** Maximum length accepted for a free-text lesson feedback comment. */
 export const FEEDBACK_COMMENT_MAX = 1000;
@@ -180,7 +188,7 @@ export async function updateLessonState(
   id: string,
   action: LessonStateAction,
   repoId?: string,
-  payload?: { rating?: number | null; comment?: string | null },
+  payload?: { rating?: number | null; comment?: string | null; review?: ReviewState },
 ): Promise<Lesson> {
   const res = await fetch(
     withRepoId(`/api/lessons/${encodeURIComponent(id)}/state`, repoId),
