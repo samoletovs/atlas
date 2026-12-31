@@ -63,7 +63,8 @@ function initialDueAt(lesson: Lesson): number | null {
 function latest(a: ReviewState | null | undefined, b: ReviewState | null | undefined): ReviewState | undefined {
   if (!a) return b ?? undefined;
   if (!b) return a;
-  return (parseIso(a.updatedAt) ?? 0) > (parseIso(b.updatedAt) ?? 0) ? a : b;
+  const difference = (parseIso(a.updatedAt) ?? 0) - (parseIso(b.updatedAt) ?? 0);
+  return difference > 0 || (difference === 0 && a.step > b.step) ? a : b;
 }
 
 export function listDueReviewCards(userId: string, repoId: string, readLessons: Lesson[]): ReviewCard[] {

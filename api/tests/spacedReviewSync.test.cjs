@@ -24,14 +24,18 @@ function setup(updateLessonState) {
   };
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, localStorage,
+    exports, localStorage, crypto: { randomUUID: () => 'new' },
     require(name) {
       if (name === './api') return { updateLessonState };
       throw new Error(name);
     },
   }, { filename: sourcePath });
   const put = (key, value) => localStorage.setItem(prefix + key, JSON.stringify({ lessonId: 'lesson', review: value }));
-  return { entries, put, sync: () => exports.syncReviews('reader', 'repo') };
+  return {
+    entries, put, sync: () => exports.syncReviews('reader', 'repo'),
+    due: lesson => exports.listDueReviewCards('reader', 'repo', [lesson]),
+    mark: lesson => exports.markReviewDone('reader', 'repo', lesson),
+  };
 }
 
 test('preserves same-card updates added or changed while a request is in flight', async () => {
@@ -83,5 +87,19 @@ test('retains the whole snapshot when a later update fails', async () => {
     store.put('second', advanced);
     await assert.rejects(store.sync());
     assert.equal(store.entries.size, 2);
+  }
+});
+
+test('prefers the higher cadence for equal timestamps in either pending order', () => {
+  const lower = { step: 1, updatedAt: '2000-01-01T00:00:00.000Z', dueAt: '2000-01-02T00:00:00.000Z' };
+  const higher = { ...lower, step: 2 };
+  for (const pair of [[lower, higher], [higher, lower]]) {
+    const store = setup(async () => { throw new Error('unexpected request'); });
+    store.put('first', pair[0]);
+    store.put('second', pair[1]);
+    const lesson = { id: 'lesson', created_at: '2026-01-01T00:00:00.000Z' };
+    assert.equal(store.due(lesson)[0].step, 2);
+    store.mark(lesson);
+    assert.equal(JSON.parse(store.entries.get(prefix + 'new')).review.step, 3);
   }
 });
