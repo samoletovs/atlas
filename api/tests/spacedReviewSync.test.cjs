@@ -74,3 +74,14 @@ test('retains reviews without a matching server acknowledgement', async () => {
     assert.ok(store.entries.has(prefix + 'original'));
   }
 });
+
+test('retains the whole snapshot when a later update fails', async () => {
+  for (const fail of [async () => { throw new Error('offline'); }, async () => ({ id: 'lesson', review: null })]) {
+    let calls = 0;
+    const store = setup(async () => ++calls === 1 ? { id: 'lesson', review } : fail());
+    store.put('first', review);
+    store.put('second', advanced);
+    await assert.rejects(store.sync());
+    assert.equal(store.entries.size, 2);
+  }
+});

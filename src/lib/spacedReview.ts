@@ -108,9 +108,11 @@ export function markReviewDone(userId: string, repoId: string, lesson: Lesson): 
 export async function syncReviews(userId: string, repoId: string): Promise<{ lessons: Lesson[]; superseded: boolean }> {
   const pending = readPending(userId, repoId);
   const updated: Lesson[] = [];
+  const confirmed: PendingReview[] = [];
   let superseded = false;
   let unconfirmed = false;
-  for (const { key, raw, lessonId, review } of pending) {
+  for (const entry of pending) {
+    const { lessonId, review } = entry;
     const lesson = await updateLessonState(lessonId, 'set_review', repoId, { review });
     updated.push(lesson);
     const saved = lesson.review;
@@ -126,9 +128,12 @@ export async function syncReviews(userId: string, repoId: string): Promise<{ les
       continue;
     }
     if (savedAt > submittedAt || saved.step > review.step) superseded = true;
-    if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+    confirmed.push(entry);
   }
   if (unconfirmed) throw new Error('Review update was not confirmed');
+  for (const { key, raw } of confirmed) {
+    if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+  }
   return { lessons: updated, superseded };
 }
 
