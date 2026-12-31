@@ -61,6 +61,8 @@ next lesson, its relevance and source context, then other available lessons. Due
 items remain useful even when there is nothing new to read; queued content is clearly
 separate from ready lessons. Review schedules are saved with the learner account.
 When a review cannot sync, it stays on that device and retries on reconnect or reload.
+If devices update the same card offline, the latest recorded timestamp wins; device
+clocks should be accurate.
 Older browser-only schedules are not imported because they do not identify their
 learner account.
 

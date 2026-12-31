@@ -94,7 +94,7 @@ export function markReviewDone(userId: string, repoId: string, lesson: Lesson): 
     .reduce<ReviewState | undefined>((state, entry) => latest(state, entry.review), lesson.review ?? undefined);
   const currentStep = clampStep(current?.step ?? 0);
   const nextStep = clampStep(currentStep + 1);
-  const now = Date.now();
+  const now = Math.max(Date.now(), (parseIso(current?.updatedAt) ?? 0) + 1);
   const nextDue = now + REVIEW_INTERVALS_HOURS[nextStep] * ONE_HOUR_MS;
   const review = {
     step: nextStep,
@@ -104,17 +104,19 @@ export function markReviewDone(userId: string, repoId: string, lesson: Lesson): 
   localStorage.setItem(`${storageKey(userId, repoId)}${crypto.randomUUID()}`, JSON.stringify({ lessonId: lesson.id, review }));
 }
 
-export async function syncReviews(userId: string, repoId: string): Promise<Lesson[]> {
+export async function syncReviews(userId: string, repoId: string): Promise<{ lessons: Lesson[]; superseded: boolean }> {
   const pending = readPending(userId, repoId);
   const updated: Lesson[] = [];
+  let superseded = false;
   for (const { lessonId, review } of pending) {
     const lesson = await updateLessonState(lessonId, 'set_review', repoId, { review });
     updated.push(lesson);
+    if (lesson.review && Date.parse(lesson.review.updatedAt) > Date.parse(review.updatedAt)) superseded = true;
   }
   for (const { key } of pending) {
     localStorage.removeItem(key);
   }
-  return updated;
+  return { lessons: updated, superseded };
 }
 
 export function reviewStepLabel(step: number): string {

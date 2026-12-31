@@ -275,6 +275,39 @@ test.describe('Clearway local learning portal', () => {
     }
   });
 
+  test('advances the known review timestamp if the device clock is behind', async ({ page, portal }) => {
+    await portal.goto();
+    const result = await page.evaluate(async ({ lesson, repoId, userId }) => {
+      const path = '/src/lib/spacedReview.ts';
+      const { markReviewDone } = await import(path);
+      const updatedAt = new Date(Date.now() + 3600000).toISOString();
+      markReviewDone(userId, repoId, {
+        ...lesson, review: { step: 1, updatedAt, dueAt: new Date(Date.now() + 7200000).toISOString() },
+      });
+
+      const prefix = `atlas-spaced-review-pending:${JSON.stringify([userId, repoId])}:`;
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith(prefix))!;
+      return { updatedAt, pending: JSON.parse(localStorage.getItem(key)!).review };
+    }, { lesson: portal.lessons().review, repoId: REPOS[0].repoId, userId: portal.me.userId });
+    expect(Date.parse(result.pending.updatedAt)).toBeGreaterThan(Date.parse(result.updatedAt));
+    expect(result.pending.step).toBe(2);
+  });
+
+  test('reports when a newer account review supersedes this device', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    const now = Date.now();
+    portal.lessons().review.review = {
+      step: 2,
+      updatedAt: new Date(now + 3600000).toISOString(),
+      dueAt: new Date(now + 7 * 86400000).toISOString(),
+    };
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(2);
+  });
+
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {
     const { recommended, all } = portal.lessons();
     portal.failures.add('recommended');

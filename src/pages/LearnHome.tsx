@@ -253,10 +253,12 @@ function LearnHomeContent({
     try {
       do {
         reviewSyncAgain.current = false;
-        const updated = await syncReviews(userId, repoId);
-        if (active.current && updated.length) {
-          read.replace(updated);
-          setReviewNotice('Review synced to your account.');
+        const result = await syncReviews(userId, repoId);
+        if (active.current && result.lessons.length) {
+          read.replace(result.lessons);
+          setReviewNotice(result.superseded
+            ? 'A newer review was already saved to your account.'
+            : 'Review synced to your account.');
           setReviewError(null);
           setReviewVersion((current) => current + 1);
         }
