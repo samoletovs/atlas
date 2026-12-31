@@ -68,6 +68,9 @@ test('stores review state, ignores older retries and preserves concurrent progre
   assert.equal(api.row().saved, true);
   await api.request({ action: 'set_review', review });
   assert.equal(api.row().review.step, 2);
+  const stale = { ...review, updatedAt: '2026-01-03T00:00:00.000Z', dueAt: '2026-01-06T00:00:00.000Z' };
+  await api.request({ action: 'set_review', review: stale });
+  assert.equal(api.row().review.step, 2);
 });
 
 test('rejects invalid review state without writing progress', async () => {

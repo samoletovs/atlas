@@ -308,6 +308,21 @@ test.describe('Clearway local learning portal', () => {
     expect(portal.lessons().review.review?.step).toBe(2);
   });
 
+  test('does not replace a higher account cadence with a stale device cadence', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    const now = Date.now();
+    portal.lessons().review.review = {
+      step: 2,
+      updatedAt: new Date(now - 3600000).toISOString(),
+      dueAt: new Date(now + 7 * 86400000).toISOString(),
+    };
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(2);
+  });
+
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {
     const { recommended, all } = portal.lessons();
     portal.failures.add('recommended');

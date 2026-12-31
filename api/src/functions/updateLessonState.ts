@@ -133,7 +133,8 @@ export async function updateLessonState(
       || Date.parse(review.dueAt) <= Date.parse(review.updatedAt)) {
       return { status: 400, jsonBody: { error: 'Invalid review state' } };
     }
-    if (!next.review || Date.parse(review.updatedAt) > Date.parse(next.review.updatedAt)) {
+    if (!next.review || (review.step >= next.review.step
+      && Date.parse(review.updatedAt) > Date.parse(next.review.updatedAt))) {
       next.review = review;
     }
   } else {

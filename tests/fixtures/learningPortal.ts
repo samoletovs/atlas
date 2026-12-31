@@ -571,7 +571,8 @@ export class PortalBackend {
           await this.unexpected(route, 'Invalid review');
           return;
         }
-        if (!lesson.review || Date.parse(body.review.updatedAt) > Date.parse(lesson.review.updatedAt)) {
+        if (!lesson.review || (body.review.step >= lesson.review.step
+          && Date.parse(body.review.updatedAt) > Date.parse(lesson.review.updatedAt))) {
           lesson.review = { step: body.review.step, dueAt: body.review.dueAt, updatedAt: body.review.updatedAt };
         }
         break;

@@ -111,7 +111,8 @@ export async function syncReviews(userId: string, repoId: string): Promise<{ les
   for (const { lessonId, review } of pending) {
     const lesson = await updateLessonState(lessonId, 'set_review', repoId, { review });
     updated.push(lesson);
-    if (lesson.review && Date.parse(lesson.review.updatedAt) > Date.parse(review.updatedAt)) superseded = true;
+    if (lesson.review && (lesson.review.step > review.step
+      || Date.parse(lesson.review.updatedAt) > Date.parse(review.updatedAt))) superseded = true;
   }
   for (const { key } of pending) {
     localStorage.removeItem(key);
