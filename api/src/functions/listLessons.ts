@@ -26,6 +26,7 @@ interface LessonResponse extends Omit<LessonV2, 'status'> {
   rating?: number | null;
   feedback_comment?: string | null;
   feedback_at?: string | null;
+  review?: LessonProgress['review'];
 }
 
 function hydrate(
@@ -41,6 +42,7 @@ function hydrate(
     rating: progress?.rating ?? null,
     feedback_comment: progress?.feedbackComment ?? null,
     feedback_at: progress?.feedbackAt ?? null,
+    review: progress?.review ?? null,
   };
 }
 

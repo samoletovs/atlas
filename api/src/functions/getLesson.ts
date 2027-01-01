@@ -57,6 +57,7 @@ export async function getLesson(
         rating: progress?.rating ?? null,
         feedback_comment: progress?.feedbackComment ?? null,
         feedback_at: progress?.feedbackAt ?? null,
+        review: progress?.review ?? null,
       },
     };
   } catch (err: unknown) {

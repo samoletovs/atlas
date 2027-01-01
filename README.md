@@ -20,6 +20,10 @@ flowchart TD
     Match -->|No| Generate["Generate a lesson and store it with its sources"]
     Generate --> Read
     Read --> Progress["Record the learner's read or save action"]
+    Progress --> Review["Show due reviews"]
+    Review -->|Marked reviewed| Schedule["Save the next review in learner progress"]
+    Schedule -->|Offline| Pending["Keep a device-local pending update"]
+    Pending -->|Reconnect| Schedule
     Progress --> Backlog["Prioritize suggested topics by coverage"]
     Backlog -->|Owner queues a missing topic| TopicQueue["Store a queued lesson"]
 ```
@@ -32,6 +36,7 @@ Follow [repository onboarding](api/src/functions/addRepo.ts),
 [GitHub README retrieval](api/src/shared/github.ts),
 [lesson generation](api/src/functions/generateLesson.ts),
 [learner state updates](api/src/functions/updateLessonState.ts),
+[review scheduling](src/lib/spacedReview.ts),
 [topic backlog](api/src/functions/getRecommendations.ts), and
 [lesson queue](api/src/functions/queueLesson.ts).
 
@@ -54,7 +59,14 @@ feedback, and follow-up questions.
 **Learn** combines the ready-lesson queue and personalized recommendations: one useful
 next lesson, its relevance and source context, then other available lessons. Due review
 items remain useful even when there is nothing new to read; queued content is clearly
-separate from ready lessons.
+separate from ready lessons. Review schedules are saved with the learner account.
+When a review cannot sync, it stays on that device and retries on reconnect or reload.
+If devices update the same card offline, the account keeps the higher cadence
+and does not move the due date earlier. A newer review is scheduled using that
+cadence. A conflicting update remains pending until the account confirms it.
+Device clocks should be accurate.
+Older browser-only schedules are not imported because they do not identify their
+learner account.
 
 **Topics** starts with a readable index, with the existing relationship graph available
 as an optional view. Its backlog lists missing suggestions before available, queued,

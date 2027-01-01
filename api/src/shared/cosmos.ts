@@ -165,6 +165,7 @@ export interface LessonProgress {
   feedbackComment?: string | null;
   /** ISO timestamp of the last rating/comment change. */
   feedbackAt?: string | null;
+  review?: { step: number; dueAt: string; updatedAt: string } | null;
 }
 
 /** Maximum length accepted for a free-text lesson feedback comment. */

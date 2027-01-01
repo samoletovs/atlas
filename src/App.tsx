@@ -76,6 +76,7 @@ export function useRepo() {
 }
 
 interface MeContextValue {
+  userId: string;
   quota: AtlasQuota;
   refreshMe: () => Promise<AtlasMe | null>;
 }
@@ -85,6 +86,7 @@ interface PendingMeRefresh {
   reject: (error: unknown) => void;
 }
 const MeContext = createContext<MeContextValue>({
+  userId: '',
   quota: { used: 0, limit: null, remaining: null, resetAt: '' },
   refreshMe: async () => null,
 });
@@ -536,8 +538,8 @@ function AuthenticatedShell({
   );
   const langCtxValue = useMemo(() => ({ lang, setLang }), [lang, setLang]);
   const meCtxValue = useMemo<MeContextValue>(
-    () => ({ quota: me.quota, refreshMe }),
-    [me.quota, refreshMe],
+    () => ({ userId: me.userId, quota: me.quota, refreshMe }),
+    [me.userId, me.quota, refreshMe],
   );
 
   const hasAnyRepo = me.allowedRepos.length > 0;

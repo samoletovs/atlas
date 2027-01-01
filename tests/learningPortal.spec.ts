@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { RECOMMENDATIONS_PATH } from '../src/lib/apiRoutes';
-import { test, expect, LOCAL_BASE_URL, REPOS, type ReviewState } from './fixtures/learningPortal';
+import { test, expect, LOCAL_BASE_URL, REPOS } from './fixtures/learningPortal';
 
 // Deliberately independent of ATLAS_BASE_URL, which belongs to the production auth smoke suite.
 test.use({ baseURL: LOCAL_BASE_URL, serviceWorkers: 'block' });
@@ -151,7 +151,7 @@ test.describe('Clearway local learning portal', () => {
     }
   });
 
-  test('keeps a due local review actionable when there are no new or queued lessons', async ({ page, portal }) => {
+  test('persists a completed review across devices and after clearing browser storage', async ({ page, portal, browser }) => {
     const { review } = portal.lessons();
     await portal.reviewOnly();
     await portal.goto();
@@ -161,14 +161,23 @@ test.describe('Clearway local learning portal', () => {
     const before = Date.now();
     await main(page).getByRole('button', { name: 'Mark reviewed', exact: true }).click();
     await expect(main(page).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
-    const stored = await page.evaluate(({ repoId, id }) => {
-      const state = JSON.parse(localStorage.getItem(`atlas-spaced-review:${repoId}`) ?? '{}') as Record<string, ReviewState>;
-      return state[id];
-    }, { repoId: REPOS[0].repoId, id: review.id });
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    const stored = portal.lessons().review.review!;
     expect(stored.step).toBe(1);
     expect(Date.parse(stored.updatedAt)).toBeGreaterThanOrEqual(before);
     expect(Date.parse(stored.dueAt)).toBeGreaterThanOrEqual(before + 72 * 60 * 60 * 1000);
     expect(Date.parse(stored.dueAt)).toBeLessThanOrEqual(Date.now() + 72 * 60 * 60 * 1000);
+    const secondContext = await browser.newContext();
+    try {
+      const secondPage = await secondContext.newPage();
+      await portal.install(secondPage);
+      await secondPage.goto(LOCAL_BASE_URL);
+      await expect(main(secondPage).getByRole('heading', { level: 1 })).toHaveText('No ready lessons right now');
+      await expect(main(secondPage).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
+    } finally {
+      await secondContext.close();
+    }
+    await page.evaluate(() => localStorage.clear());
     await page.reload();
     await expect(navigation(page)).toBeVisible();
     await expect(main(page).getByRole('heading', { level: 1 })).toHaveText('No ready lessons right now');
@@ -177,6 +186,206 @@ test.describe('Clearway local learning portal', () => {
     await main(page).getByRole('link', { name: 'Explore Topics', exact: true }).click();
     await expect(page).toHaveURL(new URL('/atlas', LOCAL_BASE_URL).href);
     await expect(main(page).getByRole('heading', { level: 1 })).toHaveText('Topics');
+  });
+
+  test('retries an offline review after reconnecting', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    await main(page).getByRole('button', { name: 'Mark reviewed', exact: true }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(0);
+    await page.unroute('**/api/lessons/*/state?*');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(1);
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed', exact: true })).toHaveCount(0);
+  });
+
+  test('keeps offline reviews from separate tabs without overwriting either', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const data = portal.lessons();
+    const second = { ...data.review, id: 'second-review', title: 'Second review' };
+    data.all.push(second);
+    await portal.goto();
+    const other = await page.context().newPage();
+    try {
+      await other.goto(LOCAL_BASE_URL);
+      await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+      await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+      await main(page).locator('article').filter({ hasText: data.review.title }).getByRole('button', { name: 'Mark reviewed' }).click();
+      await main(other).locator('article').filter({ hasText: second.title }).getByRole('button', { name: 'Mark reviewed' }).click();
+      await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+      await expect(main(other).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+      expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length)).toBe(2);
+      await page.unroute('**/api/lessons/*/state?*');
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+      expect(data.review.review?.step).toBe(1);
+      expect(second.review?.step).toBe(1);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test('does not sync another account’s pending review', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await page.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+    await page.unroute('**/api/lessons/*/state?*');
+    portal.me.userId = 'other-reader';
+    await page.reload();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(0);
+    portal.me.userId = 'example-reader';
+    await page.reload();
+    await expect(main(page).getByRole('status').filter({ hasText: 'Review synced to your account.' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(1);
+  });
+
+  test('syncs reviews added by another tab while a sync is in flight', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const data = portal.lessons();
+    const second = { ...data.review, id: 'later-review', title: 'Later review' };
+    data.all.push(second);
+    await portal.goto();
+    const other = await page.context().newPage();
+    await other.goto(LOCAL_BASE_URL);
+    const held = portal.holdNextPost(`/api/lessons/${data.review.id}/state`);
+    try {
+      await main(page).locator('article').filter({ hasText: data.review.title }).getByRole('button', { name: 'Mark reviewed' }).click();
+      await held.entered;
+      await other.evaluate(({ userId, repoId, lessonId }) => {
+        const now = Date.now();
+        const key = `atlas-spaced-review-pending:${JSON.stringify([userId, repoId])}:${crypto.randomUUID()}`;
+        localStorage.setItem(key, JSON.stringify({
+          lessonId,
+          review: { step: 1, updatedAt: new Date(now).toISOString(), dueAt: new Date(now + 72 * 3600000).toISOString() },
+        }));
+      }, { userId: portal.me.userId, repoId: REPOS[0].repoId, lessonId: second.id });
+      await held.release();
+      await expect.poll(() => second.review?.step).toBe(1);
+    } finally {
+      await held.release();
+      await other.close();
+    }
+  });
+
+  test('preserves a same-card review added by another tab during an in-flight sync', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const lesson = portal.lessons().review;
+    await portal.goto();
+    const other = await page.context().newPage();
+    await other.goto(LOCAL_BASE_URL);
+    await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    const held = portal.holdNextPost(`/api/lessons/${lesson.id}/state`);
+    try {
+      await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+      await held.entered;
+      await other.evaluate(async ({ userId, repoId, lesson }) => {
+        const path = '/src/lib/spacedReview.ts';
+        const { markReviewDone } = await import(path);
+        markReviewDone(userId, repoId, lesson);
+      }, { userId: portal.me.userId, repoId: REPOS[0].repoId, lesson });
+      await held.release();
+      await expect.poll(() => portal.lessons().review.review?.step).toBe(2);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+      )).toBe(0);
+    } finally {
+      await held.release();
+      await other.close();
+    }
+  });
+
+  test('reconciles an in-flight same-card review with a higher account cadence', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const lesson = portal.lessons().review;
+    await portal.goto();
+    const other = await page.context().newPage();
+    await other.goto(LOCAL_BASE_URL);
+    await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    const held = portal.holdNextPost(`/api/lessons/${lesson.id}/state`);
+    try {
+      await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+      await held.entered;
+      const now = Date.now();
+      lesson.review = { step: 3, updatedAt: new Date(now + 1000).toISOString(),
+        dueAt: new Date(now + 1000 + 14 * 86400000).toISOString() };
+      await other.evaluate(({ userId, repoId, lessonId, now }) => {
+        const key = `atlas-spaced-review-pending:${JSON.stringify([userId, repoId])}:${crypto.randomUUID()}`;
+        localStorage.setItem(key, JSON.stringify({
+          lessonId,
+          review: { step: 2, updatedAt: new Date(now + 2000).toISOString(),
+            dueAt: new Date(now + 2000 + 7 * 86400000).toISOString() },
+        }));
+      }, { userId: portal.me.userId, repoId: REPOS[0].repoId, lessonId: lesson.id, now });
+      await held.release();
+      await expect.poll(() => lesson.review?.updatedAt).toBe(new Date(now + 2000).toISOString());
+      expect(lesson.review?.step).toBe(3);
+      expect(Date.parse(lesson.review!.dueAt)).toBeGreaterThanOrEqual(now + 2000 + 14 * 86400000);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+      )).toBe(0);
+    } finally {
+      await held.release();
+      await other.close();
+    }
+  });
+
+  test('advances the known review timestamp if the device clock is behind', async ({ page, portal }) => {
+    await portal.goto();
+    const result = await page.evaluate(async ({ lesson, repoId, userId }) => {
+      const path = '/src/lib/spacedReview.ts';
+      const { markReviewDone } = await import(path);
+      const updatedAt = new Date(Date.now() + 3600000).toISOString();
+      markReviewDone(userId, repoId, {
+        ...lesson, review: { step: 1, updatedAt, dueAt: new Date(Date.now() + 7200000).toISOString() },
+      });
+
+      const prefix = `atlas-spaced-review-pending:${JSON.stringify([userId, repoId])}:`;
+      const key = Object.keys(localStorage).find((candidate) => candidate.startsWith(prefix))!;
+      return { updatedAt, pending: JSON.parse(localStorage.getItem(key)!).review };
+    }, { lesson: portal.lessons().review, repoId: REPOS[0].repoId, userId: portal.me.userId });
+    expect(Date.parse(result.pending.updatedAt)).toBeGreaterThan(Date.parse(result.updatedAt));
+    expect(result.pending.step).toBe(2);
+  });
+
+  test('reports when a newer account review supersedes this device', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    const now = Date.now();
+    portal.lessons().review.review = {
+      step: 2,
+      updatedAt: new Date(now + 3600000).toISOString(),
+      dueAt: new Date(now + 7 * 86400000).toISOString(),
+    };
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(2);
+  });
+
+  test('does not replace a higher account cadence with a stale device cadence', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    await portal.goto();
+    await expect(main(page).getByRole('button', { name: 'Mark reviewed' })).toBeVisible();
+    const now = Date.now();
+    portal.lessons().review.review = {
+      step: 2,
+      updatedAt: new Date(now - 3600000).toISOString(),
+      dueAt: new Date(now + 7 * 86400000).toISOString(),
+    };
+    await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
+    expect(portal.lessons().review.review?.step).toBe(2);
+    expect(await page.evaluate(() =>
+      Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+    )).toBe(0);
   });
 
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {
