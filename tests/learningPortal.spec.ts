@@ -302,6 +302,41 @@ test.describe('Clearway local learning portal', () => {
     }
   });
 
+  test('reconciles an in-flight same-card review with a higher account cadence', async ({ page, portal }) => {
+    await portal.reviewOnly();
+    const lesson = portal.lessons().review;
+    await portal.goto();
+    const other = await page.context().newPage();
+    await other.goto(LOCAL_BASE_URL);
+    await other.route('**/api/lessons/*/state?*', (route) => route.abort('internetdisconnected'));
+    const held = portal.holdNextPost(`/api/lessons/${lesson.id}/state`);
+    try {
+      await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
+      await held.entered;
+      const now = Date.now();
+      lesson.review = { step: 3, updatedAt: new Date(now + 1000).toISOString(),
+        dueAt: new Date(now + 1000 + 14 * 86400000).toISOString() };
+      await other.evaluate(({ userId, repoId, lessonId, now }) => {
+        const key = `atlas-spaced-review-pending:${JSON.stringify([userId, repoId])}:${crypto.randomUUID()}`;
+        localStorage.setItem(key, JSON.stringify({
+          lessonId,
+          review: { step: 2, updatedAt: new Date(now + 2000).toISOString(),
+            dueAt: new Date(now + 2000 + 7 * 86400000).toISOString() },
+        }));
+      }, { userId: portal.me.userId, repoId: REPOS[0].repoId, lessonId: lesson.id, now });
+      await held.release();
+      await expect.poll(() => lesson.review?.updatedAt).toBe(new Date(now + 2000).toISOString());
+      expect(lesson.review?.step).toBe(3);
+      expect(Date.parse(lesson.review!.dueAt)).toBeGreaterThanOrEqual(now + 2000 + 14 * 86400000);
+      await expect.poll(() => page.evaluate(() =>
+        Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
+      )).toBe(0);
+    } finally {
+      await held.release();
+      await other.close();
+    }
+  });
+
   test('advances the known review timestamp if the device clock is behind', async ({ page, portal }) => {
     await portal.goto();
     const result = await page.evaluate(async ({ lesson, repoId, userId }) => {
@@ -346,11 +381,11 @@ test.describe('Clearway local learning portal', () => {
       dueAt: new Date(now + 7 * 86400000).toISOString(),
     };
     await main(page).getByRole('button', { name: 'Mark reviewed' }).click();
-    await expect(main(page).getByRole('status').filter({ hasText: 'Sync failed' })).toBeVisible();
+    await expect(main(page).getByRole('status').filter({ hasText: 'A newer review was already saved' })).toBeVisible();
     expect(portal.lessons().review.review?.step).toBe(2);
     expect(await page.evaluate(() =>
       Object.keys(localStorage).filter((key) => key.startsWith('atlas-spaced-review-pending:')).length,
-    )).toBe(1);
+    )).toBe(0);
   });
 
   test('shows a recommendations failure while keeping published lessons available, then retries', async ({ page, portal }) => {

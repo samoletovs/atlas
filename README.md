@@ -61,10 +61,10 @@ next lesson, its relevance and source context, then other available lessons. Due
 items remain useful even when there is nothing new to read; queued content is clearly
 separate from ready lessons. Review schedules are saved with the learner account.
 When a review cannot sync, it stays on that device and retries on reconnect or reload.
-If devices update the same card offline, a less advanced cadence cannot replace a
-more advanced one; otherwise the latest recorded timestamp wins. A conflicting
-update remains pending unless the account state is at least as advanced and as
-recent. Device clocks should be accurate.
+If devices update the same card offline, the account keeps the higher cadence
+and does not move the due date earlier. A newer review is scheduled using that
+cadence. A conflicting update remains pending until the account confirms it.
+Device clocks should be accurate.
 Older browser-only schedules are not imported because they do not identify their
 learner account.
 

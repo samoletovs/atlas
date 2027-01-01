@@ -71,6 +71,10 @@ test('stores review state, ignores older retries and preserves concurrent progre
   const stale = { ...review, updatedAt: '2026-01-03T00:00:00.000Z', dueAt: '2026-01-06T00:00:00.000Z' };
   await api.request({ action: 'set_review', review: stale });
   assert.equal(api.row().review.step, 2);
+  assert.equal(api.row().review.updatedAt, stale.updatedAt);
+  assert.equal(api.row().review.dueAt, '2026-01-10T00:00:00.000Z');
+  await api.request({ action: 'set_review', review: { ...stale, step: 2, updatedAt: '2026-01-04T00:00:00.000Z', dueAt: '2026-01-05T00:00:00.000Z' } });
+  assert.equal(api.row().review.dueAt, '2026-01-11T00:00:00.000Z');
 });
 
 test('rejects invalid review state without writing progress', async () => {
@@ -78,5 +82,20 @@ test('rejects invalid review state without writing progress', async () => {
   for (const review of [null, { step: 9, updatedAt: 'x', dueAt: 'x' }, { step: 1, updatedAt: '2026-01-02', dueAt: '2026-01-01' }]) {
     assert.equal((await api.request({ action: 'set_review', review })).status, 400);
     assert.equal(api.row(), undefined);
+  }
+});
+
+test('preserves higher steps from older and equal-time reviews idempotently', async () => {
+  for (const updatedAt of ['2026-01-03T00:00:00.000Z', '2026-01-04T00:00:00.000Z']) {
+    const api = setup();
+    const current = { step: 1, updatedAt: '2026-01-04T00:00:00.000Z', dueAt: '2026-01-07T00:00:00.000Z' };
+    const incoming = { step: 3, updatedAt, dueAt: '2026-01-18T00:00:00.000Z' };
+    await api.request({ action: 'set_review', review: current });
+    await api.request({ action: 'set_review', review: incoming });
+    assert.equal(api.row().review.step, 3);
+    assert.equal(api.row().review.updatedAt, current.updatedAt);
+    assert.equal(api.row().review.dueAt, '2026-01-18T00:00:00.000Z');
+    await api.request({ action: 'set_review', review: incoming });
+    assert.equal(api.row().review.dueAt, '2026-01-18T00:00:00.000Z');
   }
 });

@@ -14,7 +14,7 @@ import {
 import { isRecentlyRead } from '../lib/recentlyRead';
 import { useLessonProgressVersion } from '../lib/lessonProgress';
 import { useGenerationQuota } from '../lib/useGenerationQuota';
-import { listDueReviewCards, markReviewDone, reviewStepLabel, syncReviews } from '../lib/spacedReview';
+import { listDueReviewCards, markReviewDone, reviewStepLabel, ReviewSyncError, syncReviews } from '../lib/spacedReview';
 import './LearnHome.css';
 
 interface LessonSource<T extends Lesson> {
@@ -263,8 +263,14 @@ function LearnHomeContent({
           setReviewVersion((current) => current + 1);
         }
       } while (reviewSyncAgain.current && active.current);
-    } catch {
-      if (active.current) setReviewNotice('Review saved on this device. Sync failed; retry by reconnecting or reloading.');
+    } catch (error: unknown) {
+      if (active.current) {
+        if (error instanceof ReviewSyncError && error.lessons.length) {
+          read.replace(error.lessons);
+          setReviewVersion((current) => current + 1);
+        }
+        setReviewNotice('Review saved on this device. Sync failed; retry by reconnecting or reloading.');
+      }
     } finally {
       syncingReviews.current = false;
       if (active.current) setReviewBusy(false);

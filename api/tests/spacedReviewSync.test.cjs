@@ -47,7 +47,7 @@ test('preserves same-card updates added or changed while a request is in flight'
   store.put('original', advanced);
   store.put('new', advanced);
   release();
-  await syncing;
+  await assert.rejects(syncing, /not confirmed/);
   assert.equal(JSON.parse(store.entries.get(prefix + 'original')).review.step, 2);
   assert.equal(JSON.parse(store.entries.get(prefix + 'new')).review.step, 2);
 });
@@ -56,7 +56,10 @@ test('retains a review when the response is older despite a higher server cadenc
   const older = { ...advanced, updatedAt: '2026-01-01T00:00:00.000Z' };
   const store = setup(async () => ({ id: 'lesson', review: older }));
   store.put('original', review);
-  await assert.rejects(store.sync());
+  await assert.rejects(store.sync(), error => {
+    assert.equal(error.lessons[0].review.step, 2);
+    return true;
+  });
   assert.ok(store.entries.has(prefix + 'original'));
 });
 
@@ -102,4 +105,38 @@ test('prefers the higher cadence for equal timestamps in either pending order', 
     store.mark(lesson);
     assert.equal(JSON.parse(store.entries.get(prefix + 'new')).review.step, 3);
   }
+});
+
+test('prefers the account cadence over a newer lower-step pending update', () => {
+  const store = setup(async () => { throw new Error('unexpected request'); });
+  store.put('stale', { ...review, updatedAt: '2026-01-03T00:00:00.000Z' });
+  const lesson = { id: 'lesson', created_at: '2026-01-01T00:00:00.000Z', review: advanced };
+  assert.equal(store.due(lesson)[0].step, 2);
+  store.mark(lesson);
+  assert.equal(JSON.parse(store.entries.get(prefix + 'new')).review.step, 3);
+});
+
+test('reconciles an in-flight same-card review with the higher account cadence', async () => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const server = { step: 3, updatedAt: '2026-01-03T00:00:00.000Z', dueAt: '2026-01-17T00:00:00.000Z' };
+  const sent = [];
+  const store = setup(async (_id, _action, _repo, payload) => {
+    sent.push(payload.review);
+    if (sent.length === 1) {
+      await waiting;
+      return { id: 'lesson', review: server };
+    }
+    return { id: 'lesson', review: payload.review };
+  });
+  store.put('original', review);
+  const syncing = store.sync();
+  store.put('new', { ...advanced, updatedAt: '2026-01-04T00:00:00.000Z', dueAt: '2026-01-11T00:00:00.000Z' });
+  release();
+  const result = await syncing;
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].step, 3);
+  assert.equal(sent[1].dueAt, '2026-01-18T00:00:00.000Z');
+  assert.equal(result.lessons.at(-1).review.step, 3);
+  assert.equal(store.entries.size, 0);
 });

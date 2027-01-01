@@ -30,6 +30,12 @@ interface PendingReview {
   review: ReviewState;
 }
 
+export class ReviewSyncError extends Error {
+  constructor(readonly lessons: Lesson[], message: string) {
+    super(message);
+  }
+}
+
 function readPending(userId: string, repoId: string): PendingReview[] {
   const prefix = storageKey(userId, repoId);
   const pending: PendingReview[] = [];
@@ -63,8 +69,8 @@ function initialDueAt(lesson: Lesson): number | null {
 function latest(a: ReviewState | null | undefined, b: ReviewState | null | undefined): ReviewState | undefined {
   if (!a) return b ?? undefined;
   if (!b) return a;
-  const difference = (parseIso(a.updatedAt) ?? 0) - (parseIso(b.updatedAt) ?? 0);
-  return difference > 0 || (difference === 0 && a.step > b.step) ? a : b;
+  return a.step > b.step || (a.step === b.step
+    && (parseIso(a.updatedAt) ?? 0) > (parseIso(b.updatedAt) ?? 0)) ? a : b;
 }
 
 export function listDueReviewCards(userId: string, repoId: string, readLessons: Lesson[]): ReviewCard[] {
@@ -108,30 +114,58 @@ export function markReviewDone(userId: string, repoId: string, lesson: Lesson): 
 
 export async function syncReviews(userId: string, repoId: string): Promise<{ lessons: Lesson[]; superseded: boolean }> {
   const pending = readPending(userId, repoId);
+  const seen = new Set(pending.map(({ key, raw }) => JSON.stringify([key, raw])));
+  const account = new Map<string, ReviewState>();
   const updated: Lesson[] = [];
   const confirmed: PendingReview[] = [];
   let superseded = false;
   let unconfirmed = false;
   for (const entry of pending) {
     const { lessonId, review } = entry;
-    const lesson = await updateLessonState(lessonId, 'set_review', repoId, { review });
-    updated.push(lesson);
+    const savedReview = account.get(lessonId);
+    let submitted = review;
+    if (savedReview && Date.parse(review.updatedAt) > Date.parse(savedReview.updatedAt)) {
+      const step = Math.max(review.step, savedReview.step);
+      submitted = {
+        step,
+        updatedAt: review.updatedAt,
+        dueAt: new Date(Math.max(Date.parse(review.dueAt), Date.parse(savedReview.dueAt),
+          Date.parse(review.updatedAt) + REVIEW_INTERVALS_HOURS[step] * ONE_HOUR_MS)).toISOString(),
+      };
+    }
+    let lesson: Lesson;
+    try {
+      lesson = await updateLessonState(lessonId, 'set_review', repoId, { review: submitted });
+    } catch {
+      throw new ReviewSyncError(updated, 'Review update failed');
+    }
     const saved = lesson.review;
     const savedAt = parseIso(saved?.updatedAt);
     const savedDue = parseIso(saved?.dueAt);
-    const submittedAt = parseIso(review.updatedAt);
-    const acknowledged = lesson.id === lessonId && saved && Number.isInteger(saved.step)
-      && saved.step >= review.step && saved.step <= 3 && savedAt !== null && submittedAt !== null
-      && savedDue !== null && savedDue > savedAt && savedAt >= submittedAt
-      && (savedAt > submittedAt || saved.step > review.step || saved.dueAt === review.dueAt);
+    const submittedAt = parseIso(submitted.updatedAt);
+    const valid = lesson.id === lessonId && saved && Number.isInteger(saved.step)
+      && saved.step >= 0 && saved.step <= 3 && savedAt !== null && savedDue !== null && savedDue > savedAt;
+    if (valid) updated.push(lesson);
+    const acknowledged = valid && saved
+      && saved.step >= submitted.step && saved.step <= 3 && savedAt !== null && submittedAt !== null
+      && savedDue !== null && savedDue >= Date.parse(submitted.dueAt) && savedDue > savedAt && savedAt >= submittedAt
+      && (savedAt > submittedAt || saved.step > submitted.step || saved.dueAt === submitted.dueAt);
     if (!acknowledged) {
       unconfirmed = true;
       continue;
     }
+    account.set(lessonId, saved);
     if (savedAt > submittedAt || saved.step > review.step) superseded = true;
     confirmed.push(entry);
+    for (const next of readPending(userId, repoId)) {
+      const identity = JSON.stringify([next.key, next.raw]);
+      if (next.lessonId === lessonId && !seen.has(identity)) {
+        seen.add(identity);
+        pending.push(next);
+      }
+    }
   }
-  if (unconfirmed) throw new Error('Review update was not confirmed');
+  if (unconfirmed) throw new ReviewSyncError(updated, 'Review update was not confirmed');
   for (const { key, raw } of confirmed) {
     if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
   }

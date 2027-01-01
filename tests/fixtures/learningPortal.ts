@@ -571,9 +571,14 @@ export class PortalBackend {
           await this.unexpected(route, 'Invalid review');
           return;
         }
-        if (!lesson.review || (body.review.step >= lesson.review.step
-          && Date.parse(body.review.updatedAt) > Date.parse(lesson.review.updatedAt))) {
+        if (!lesson.review) {
           lesson.review = { step: body.review.step, dueAt: body.review.dueAt, updatedAt: body.review.updatedAt };
+        } else {
+          const step = Math.max(body.review.step, lesson.review.step);
+          const updatedAt = Math.max(Date.parse(body.review.updatedAt), Date.parse(lesson.review.updatedAt));
+          const dueAt = Math.max(Date.parse(body.review.dueAt), Date.parse(lesson.review.dueAt),
+            updatedAt + [24, 72, 168, 336][step] * 3600000);
+          lesson.review = { step, dueAt: new Date(dueAt).toISOString(), updatedAt: new Date(updatedAt).toISOString() };
         }
         break;
       case 'set_rating':

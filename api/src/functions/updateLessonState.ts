@@ -36,6 +36,8 @@ interface StateBody {
   review?: LessonProgress['review'];
 }
 
+const REVIEW_INTERVALS_HOURS = [24, 72, 168, 336] as const;
+
 export async function updateLessonState(
   req: HttpRequest,
   ctx: InvocationContext,
@@ -133,9 +135,20 @@ export async function updateLessonState(
       || Date.parse(review.dueAt) <= Date.parse(review.updatedAt)) {
       return { status: 400, jsonBody: { error: 'Invalid review state' } };
     }
-    if (!next.review || (review.step >= next.review.step
-      && Date.parse(review.updatedAt) > Date.parse(next.review.updatedAt))) {
+    if (!next.review) {
       next.review = review;
+    } else {
+      const step = Math.max(review.step, next.review.step);
+      const updatedAt = Math.max(Date.parse(review.updatedAt), Date.parse(next.review.updatedAt));
+      const dueAt = Math.max(
+        Date.parse(review.dueAt),
+        Date.parse(next.review.dueAt),
+        updatedAt + REVIEW_INTERVALS_HOURS[step] * 60 * 60 * 1000,
+      );
+      if (!Number.isFinite(dueAt) || !Number.isFinite(updatedAt) || dueAt > 8.64e15) {
+        return { status: 400, jsonBody: { error: 'Invalid review state' } };
+      }
+      next.review = { step, dueAt: new Date(dueAt).toISOString(), updatedAt: new Date(updatedAt).toISOString() };
     }
   } else {
     return { status: 400, jsonBody: { error: `Unknown action ${body.action}` } };
